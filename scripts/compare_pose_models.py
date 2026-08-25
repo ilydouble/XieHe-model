@@ -167,7 +167,7 @@ def render_preview(
         original_size = source.size
         base, _ = fit_image(source, 800, 1100)
     truth = add_title(draw_points(base, label.keypoints, GT_COLOR, "GT-"), "Ground truth", GT_COLOR)
-    old = render_panel(base, label, old_prediction, old_metrics, OLD_COLOR, "OLD-", "Online baseline")
+    old = render_panel(base, label, old_prediction, old_metrics, OLD_COLOR, "OLD-", "Old model")
     new = render_panel(base, label, new_prediction, new_metrics, NEW_COLOR, "NEW-", "Latest model")
     gap = 8
     canvas = Image.new("RGB", (truth.width * 3 + gap * 2, truth.height), (70, 70, 70))
@@ -239,8 +239,53 @@ def compare_samples(samples: Sequence[dict]) -> dict:
         "improved_images": sum(value > 0.05 for value in improvements),
         "worsened_images": sum(value < -0.05 for value in improvements),
         "near_tie_images": sum(abs(value) <= 0.05 for value in improvements),
+        "worsened_over_5px_images": sum(value < -5 for value in improvements),
+        "worsened_over_10px_images": sum(value < -10 for value in improvements),
+        "images_with_any_point_worse": sum(sample["worsened_point_count"] >= 1 for sample in samples),
+        "images_with_3plus_points_worse": sum(sample["worsened_point_count"] >= 3 for sample in samples),
+        "improved_images_with_any_point_worse": sum(
+            sample["improvement_px"] is not None
+            and sample["improvement_px"] > 0.05
+            and sample["worsened_point_count"] >= 1
+            for sample in samples
+        ),
+        "sr_worsened_images": sum(sample["sr_delta_px"] is not None and sample["sr_delta_px"] > 0.05 for sample in samples),
+        "sl_worsened_images": sum(sample["sl_delta_px"] is not None and sample["sl_delta_px"] > 0.05 for sample in samples),
         "mean_image_improvement_px": rounded(None if not improvements else statistics.mean(improvements)),
         "median_image_improvement_px": rounded(None if not improvements else statistics.median(improvements)),
+    }
+
+
+def compare_point_metrics(old_metrics: dict, new_metrics: dict, tolerance_px: float = 0.05) -> dict:
+    """Describe local regressions; positive delta means the latest model is worse."""
+    old_by_name = {point["name"]: point for point in old_metrics["points"]}
+    new_by_name = {point["name"]: point for point in new_metrics["points"]}
+    changes = []
+    for name in KEYPOINT_NAMES:
+        old_error = old_by_name[name]["distance_px"]
+        new_error = new_by_name[name]["distance_px"]
+        delta = None if old_error is None or new_error is None else rounded(new_error - old_error)
+        changes.append(
+            {
+                "name": name,
+                "old_error_px": old_error,
+                "new_error_px": new_error,
+                "delta_px": delta,
+                "worsened": delta is not None and delta > tolerance_px,
+                "improved": delta is not None and delta < -tolerance_px,
+            }
+        )
+    comparable = [point for point in changes if point["delta_px"] is not None]
+    worst = max(comparable, key=lambda point: point["delta_px"], default=None)
+    deltas = {point["name"]: point["delta_px"] for point in changes}
+    return {
+        "point_changes": changes,
+        "worsened_point_count": sum(point["worsened"] for point in changes),
+        "improved_point_count": sum(point["improved"] for point in changes),
+        "worst_point": None if worst is None else worst["name"],
+        "worst_point_delta_px": None if worst is None else worst["delta_px"],
+        "sr_delta_px": deltas.get("SR"),
+        "sl_delta_px": deltas.get("SL"),
     }
 
 
@@ -265,6 +310,8 @@ def aggregate_sources(samples: Sequence[dict]) -> dict:
 def write_csv(path: Path, samples: Sequence[dict]) -> None:
     fields = (
         "filename", "source", "old_error_px", "new_error_px", "improvement_px",
+        "worsened_point_count", "improved_point_count", "worst_point", "worst_point_delta_px",
+        *(f"{name.lower()}_delta_px" for name in KEYPOINT_NAMES),
         "old_shoulder_dy_px", "new_shoulder_dy_px", "old_lower_dy_px", "new_lower_dy_px",
         "old_span_bias_px", "new_span_bias_px", "old_rejection", "new_rejection",
         "old_inference_ms", "new_inference_ms", "preview",
@@ -274,11 +321,17 @@ def write_csv(path: Path, samples: Sequence[dict]) -> None:
         writer.writeheader()
         for sample in samples:
             old, new = sample["old_metrics"], sample["new_metrics"]
+            point_deltas = {point["name"]: point["delta_px"] for point in sample["point_changes"]}
             writer.writerow(
                 {
                     "filename": sample["filename"], "source": sample["source"],
                     "old_error_px": old["mean_error_px"], "new_error_px": new["mean_error_px"],
                     "improvement_px": sample["improvement_px"],
+                    "worsened_point_count": sample["worsened_point_count"],
+                    "improved_point_count": sample["improved_point_count"],
+                    "worst_point": sample["worst_point"],
+                    "worst_point_delta_px": sample["worst_point_delta_px"],
+                    **{f"{name.lower()}_delta_px": point_deltas[name] for name in KEYPOINT_NAMES},
                     "old_shoulder_dy_px": old["shoulder_mean_dy_px"], "new_shoulder_dy_px": new["shoulder_mean_dy_px"],
                     "old_lower_dy_px": old["lower_mean_dy_px"], "new_lower_dy_px": new["lower_mean_dy_px"],
                     "old_span_bias_px": old["span_bias_px"], "new_span_bias_px": new["span_bias_px"],
@@ -289,7 +342,7 @@ def write_csv(path: Path, samples: Sequence[dict]) -> None:
             )
 
 
-HTML = r'''<!doctype html><meta charset="utf-8"><title>六点Pose线上版与最新版对比</title><style>*{box-sizing:border-box}body{margin:0;background:#11151b;color:#edf2f7;font-family:-apple-system,sans-serif}.top{position:sticky;top:0;background:#18202bee;padding:12px 18px}.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}button,select,input{background:#202b38;color:#fff;border:1px solid #46566a;border-radius:7px;padding:7px 9px}.main{max-width:1900px;margin:auto;padding:15px}.card{background:#1a222d;border:1px solid #34404f;border-radius:10px;padding:14px}.preview{width:100%}.meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin:10px 0}.metric{background:#111821;padding:9px;border-radius:7px}.good{color:#65e097}.bad{color:#ff8080}</style><div class=top><div class=row><b>六点Pose线上基线 vs 最新版</b><select id=filter><option value=all>全部</option><option value=worse>最新版恶化</option><option value=better>最新版改善</option><option value=reject>存在拒绝</option></select><select id=sort><option value=worse>恶化最多</option><option value=better>改善最多</option><option value=newbad>新误差最大</option></select><button id=prev>←</button><button id=next>→</button><input id=jump type=number min=1 style=width:80px></div><div id=stats></div></div><main class=main><section class=card><h2 id=title></h2><img class=preview id=preview><div class=meta id=meta></div><div id=position></div></section></main><script src=review_data.js></script><script>(()=>{const d=window.POSE_COMPARISON,s=d.samples,$=x=>document.getElementById(x);let ids=[],at=0;function refresh(){ids=s.map((x,i)=>i).filter(i=>$('filter').value==='all'||($('filter').value==='worse'&&s[i].improvement_px<0)||($('filter').value==='better'&&s[i].improvement_px>0)||($('filter').value==='reject'&&(s[i].old_rejection||s[i].new_rejection)));ids.sort((a,b)=>$('sort').value==='better'?(s[b].improvement_px??-1e9)-(s[a].improvement_px??-1e9):$('sort').value==='newbad'?(s[b].new_metrics.mean_error_px??1e9)-(s[a].new_metrics.mean_error_px??1e9):(s[a].improvement_px??1e9)-(s[b].improvement_px??1e9));at=Math.min(at,Math.max(0,ids.length-1));render()}function render(){const x=s[ids[at]];if(!x)return;$('stats').textContent=`${d.summary.sample_count}张：旧 ${d.summary.old.mean_error_px}px → 新 ${d.summary.new.mean_error_px}px；改善/恶化 ${d.comparison.improved_images}/${d.comparison.worsened_images}`;$('title').textContent=x.filename;$('preview').src=x.preview;const delta=x.improvement_px,cls=delta>=0?'good':'bad';$('meta').innerHTML=`<div class=metric>旧误差 <b>${x.old_metrics.mean_error_px}px</b></div><div class=metric>新误差 <b>${x.new_metrics.mean_error_px}px</b></div><div class=metric>改善 <b class=${cls}>${delta}px</b></div><div class=metric>肩dy <b>${x.old_metrics.shoulder_mean_dy_px} → ${x.new_metrics.shoulder_mean_dy_px}px</b></div><div class=metric>下四点dy <b>${x.old_metrics.lower_mean_dy_px} → ${x.new_metrics.lower_mean_dy_px}px</b></div><div class=metric>耗时 <b>${x.old_inference_ms}/${x.new_inference_ms}ms</b></div>`;$('position').textContent=`${at+1}/${ids.length}`;$('jump').value=at+1}function move(n){at=Math.max(0,Math.min(ids.length-1,at+n));render()}$('filter').onchange=()=>{at=0;refresh()};$('sort').onchange=()=>{at=0;refresh()};$('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1);$('jump').onchange=()=>{at=Math.max(0,Math.min(ids.length-1,Number($('jump').value)-1));render()};document.onkeydown=e=>{if(e.key==='ArrowLeft')move(-1);if(e.key==='ArrowRight')move(1)};refresh()})()</script>'''
+HTML = r'''<!doctype html><meta charset="utf-8"><title>六点Pose旧版与最新版对比</title><style>*{box-sizing:border-box}body{margin:0;background:#11151b;color:#edf2f7;font-family:-apple-system,sans-serif}.top{position:sticky;top:0;z-index:2;background:#18202bf2;padding:12px 18px}.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}button,select,input,textarea{background:#202b38;color:#fff;border:1px solid #46566a;border-radius:7px;padding:7px 9px}.main{max-width:1900px;margin:auto;padding:15px}.card{background:#1a222d;border:1px solid #34404f;border-radius:10px;padding:14px}.preview{width:100%}.meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin:10px 0}.metric{background:#111821;padding:9px;border-radius:7px}.good{color:#65e097}.bad{color:#ff8080}table{border-collapse:collapse;width:100%;margin:10px 0}th,td{padding:7px;border-bottom:1px solid #34404f;text-align:right}th:first-child,td:first-child{text-align:left}.review{display:grid;grid-template-columns:minmax(220px,360px) 1fr auto;gap:8px}.active{border-color:#65e097;background:#264636}</style><div class=top><div class=row><b id=heading>六点Pose旧版 vs 最新版</b><input id=search placeholder="搜索文件名"><select id=filter><option value=all>全部</option><option value=worse>整图恶化</option><option value=better>整图改善</option><option value=pointworse>至少1点恶化</option><option value=threeworse>至少3点恶化</option><option value=srworse>SR恶化</option><option value=slworse>SL恶化</option><option value=reject>存在拒绝</option><option value=todo>未人工判断</option></select><select id=sort><option value=worse>整图恶化最多</option><option value=point>单点恶化最多</option><option value=count>恶化点数最多</option><option value=better>整图改善最多</option><option value=newbad>新误差最大</option><option value=name>文件名</option></select><button id=prev>←</button><button id=next>→</button><input id=jump type=number min=1 style=width:80px><button id=export>导出人工复核CSV</button></div><div id=stats></div></div><main class=main><section class=card><h2 id=title></h2><img class=preview id=preview><div class=meta id=meta></div><table><thead><tr><th>点</th><th>旧误差 px</th><th>新误差 px</th><th>新-旧 px（正数=恶化）</th></tr></thead><tbody id=points></tbody></table><div class=review><select id=verdict><option value="">未判断</option><option value=latest_better>最新版更好</option><option value=old_better>旧版更好</option><option value=both_ok>两者都可</option><option value=both_bad>两者都差</option><option value=uncertain>不确定</option></select><textarea id=note rows=2 placeholder="人工备注"></textarea><button id=save>保存</button></div><div id=position></div></section></main><script src=review_data.js></script><script>(()=>{const d=window.POSE_COMPARISON,s=d.samples,$=x=>document.getElementById(x),key=d.review_key||'pose-review',saved=JSON.parse(localStorage.getItem(key)||'{}');let ids=[],at=0;const val=(x,fallback)=>x==null?fallback:x;function matches(x){const f=$('filter').value,q=$('search').value.trim().toLowerCase();if(q&&!x.filename.toLowerCase().includes(q))return false;return f==='all'||(f==='worse'&&x.improvement_px<-.05)||(f==='better'&&x.improvement_px>.05)||(f==='pointworse'&&x.worsened_point_count>=1)||(f==='threeworse'&&x.worsened_point_count>=3)||(f==='srworse'&&x.sr_delta_px>.05)||(f==='slworse'&&x.sl_delta_px>.05)||(f==='reject'&&(x.old_rejection||x.new_rejection))||(f==='todo'&&!saved[x.filename]?.verdict)}function refresh(){ids=s.map((x,i)=>i).filter(i=>matches(s[i]));const mode=$('sort').value;ids.sort((a,b)=>mode==='better'?val(s[b].improvement_px,-1e9)-val(s[a].improvement_px,-1e9):mode==='newbad'?val(s[b].new_metrics.mean_error_px,-1e9)-val(s[a].new_metrics.mean_error_px,-1e9):mode==='point'?val(s[b].worst_point_delta_px,-1e9)-val(s[a].worst_point_delta_px,-1e9):mode==='count'?s[b].worsened_point_count-s[a].worsened_point_count:mode==='name'?s[a].filename.localeCompare(s[b].filename):val(s[a].improvement_px,1e9)-val(s[b].improvement_px,1e9));at=Math.min(at,Math.max(0,ids.length-1));render()}function fmt(v){return v==null?'—':v}function render(){const x=s[ids[at]];$('heading').textContent=`六点Pose旧版 vs 最新版（imgsz=${d.configuration.imgsz}）`;$('stats').textContent=`${d.summary.sample_count}张：旧 ${d.summary.old.mean_error_px}px → 新 ${d.summary.new.mean_error_px}px；整图改善/恶化 ${d.comparison.improved_images}/${d.comparison.worsened_images}；至少1点恶化 ${d.comparison.images_with_any_point_worse}`;if(!x){$('title').textContent='没有匹配样本';$('preview').removeAttribute('src');$('meta').innerHTML='';$('points').innerHTML='';$('position').textContent='0/0';return}$('title').textContent=x.filename;$('preview').src=x.preview;const delta=x.improvement_px,cls=delta>=0?'good':'bad';$('meta').innerHTML=`<div class=metric>旧误差 <b>${fmt(x.old_metrics.mean_error_px)}px</b></div><div class=metric>新误差 <b>${fmt(x.new_metrics.mean_error_px)}px</b></div><div class=metric>整图改善 <b class=${cls}>${fmt(delta)}px</b></div><div class=metric>恶化点数 <b class=${x.worsened_point_count?'bad':''}>${x.worsened_point_count}/6</b></div><div class=metric>最差单点 <b>${fmt(x.worst_point)} ${fmt(x.worst_point_delta_px)}px</b></div><div class=metric>SR/SL增量 <b>${fmt(x.sr_delta_px)} / ${fmt(x.sl_delta_px)}px</b></div><div class=metric>肩dy <b>${fmt(x.old_metrics.shoulder_mean_dy_px)} → ${fmt(x.new_metrics.shoulder_mean_dy_px)}px</b></div><div class=metric>下四点dy <b>${fmt(x.old_metrics.lower_mean_dy_px)} → ${fmt(x.new_metrics.lower_mean_dy_px)}px</b></div><div class=metric>耗时 <b>${x.old_inference_ms}/${x.new_inference_ms}ms</b></div>`;$('points').innerHTML=x.point_changes.map(p=>`<tr><td>${p.name}</td><td>${fmt(p.old_error_px)}</td><td>${fmt(p.new_error_px)}</td><td class=${p.delta_px>.05?'bad':p.delta_px<-.05?'good':''}>${fmt(p.delta_px)}</td></tr>`).join('');const r=saved[x.filename]||{};$('verdict').value=r.verdict||'';$('note').value=r.note||'';$('position').textContent=`${at+1}/${ids.length}`;$('jump').value=at+1}function move(n){at=Math.max(0,Math.min(ids.length-1,at+n));render()}function save(){const x=s[ids[at]];if(!x)return;saved[x.filename]={verdict:$('verdict').value,note:$('note').value,updated_at:new Date().toISOString()};localStorage.setItem(key,JSON.stringify(saved));if($('filter').value==='todo')refresh();else move(1)}function exportCsv(){const esc=v=>'"'+String(v??'').replaceAll('"','""')+'"',rows=[['filename','verdict','note','updated_at']];s.forEach(x=>{const r=saved[x.filename]||{};rows.push([x.filename,r.verdict||'',r.note||'',r.updated_at||''])});const blob=new Blob(['\ufeff'+rows.map(r=>r.map(esc).join(',')).join('\n')],{type:'text/csv'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='人工复核结果.csv';a.click();URL.revokeObjectURL(a.href)}['filter','sort'].forEach(id=>$(id).onchange=()=>{at=0;refresh()});$('search').oninput=()=>{at=0;refresh()};$('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1);$('jump').onchange=()=>{at=Math.max(0,Math.min(ids.length-1,Number($('jump').value)-1));render()};$('save').onclick=save;$('export').onclick=exportCsv;document.onkeydown=e=>{if(['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName))return;if(e.key==='ArrowLeft')move(-1);if(e.key==='ArrowRight')move(1)};refresh()})()</script>'''
 
 
 def metric_table(old: dict, new: dict) -> str:
@@ -308,7 +361,7 @@ def metric_table(old: dict, new: dict) -> str:
         ("纵向跨度相对偏差", f"{old['mean_span_ratio_bias']:.2%}", f"{new['mean_span_ratio_bias']:.2%}"),
         ("CPU单图推理均值(ms)", old["timing"]["mean_ms"], new["timing"]["mean_ms"]),
     )
-    return "\n".join(["| 指标 | 线上基线 | 最新版 |", "|---|---:|---:|", *(f"| {name} | {a} | {b} |" for name, a, b in rows)])
+    return "\n".join(["| 指标 | 旧版 | 最新版 |", "|---|---:|---:|", *(f"| {name} | {a} | {b} |" for name, a, b in rows)])
 
 
 def write_report(path: Path, manifest: dict) -> None:
@@ -324,21 +377,23 @@ def write_report(path: Path, manifest: dict) -> None:
     )
     conclusion = "最新版总体变好" if new["mean_error_px"] < old["mean_error_px"] else "最新版总体没有变好"
     path.write_text(
-        f"""# 六点Pose线上基线与最新版同test对比
+        f"""# 六点Pose旧版与最新版同test对比
 
 结论：**{conclusion}**。点加权平均误差由{old['mean_error_px']} px变为{new['mean_error_px']} px，变化{rounded(old['mean_error_px'] - new['mean_error_px'])} px。
 
 - test：患者隔离后的{manifest['summary']['sample_count']}张原始图，不裁黑边、不启用ROI二阶段。
-- 线上基线：`{manifest['models']['old']['path']}`，SHA-256 `{manifest['models']['old']['sha256']}`。
+- 旧版：`{manifest['models']['old']['path']}`，SHA-256 `{manifest['models']['old']['sha256']}`。
 - 最新版：`{manifest['models']['new']['path']}`，SHA-256 `{manifest['models']['new']['sha256']}`。
 - 推理口径：XieHe原图单阶段，imgsz={manifest['configuration']['imgsz']}，候选conf={manifest['configuration']['raw_confidence']}，最终box conf≥{manifest['configuration']['minimum_box_confidence']}，并执行横/纵跨度塌缩拒绝。
-- 权重边界：`xiehe-system`当前工作副本不含部署`pose.pt`，因此本报告的“线上基线”是同规范`best_performance-3`候选，不能替代对服务器权重SHA-256的最终核验。
+- 权重边界：本报告比较明确列出的两个本地权重，不把旧版自动等同于服务器当前实际部署文件；线上权重仍应以服务器SHA-256核验。
 
 ## 总体指标
 
 {metric_table(old, new)}
 
-逐图改善{comparison['improved_images']}张、恶化{comparison['worsened_images']}张、近似持平{comparison['near_tie_images']}张；逐图平均改善{comparison['mean_image_improvement_px']} px，中位改善{comparison['median_image_improvement_px']} px。正数dy表示预测低于标注，负数表示预测高于标注。
+逐图改善{comparison['improved_images']}张、恶化{comparison['worsened_images']}张、近似持平{comparison['near_tie_images']}张；逐图平均改善{comparison['mean_image_improvement_px']} px，中位改善{comparison['median_image_improvement_px']} px。
+
+需要特别注意：有{comparison['images_with_any_point_worse']}张至少一个点恶化，{comparison['images_with_3plus_points_worse']}张至少三个点恶化；即使整图平均改善，仍有{comparison['improved_images_with_any_point_worse']}张存在局部点退化。整图恶化超过5 px有{comparison['worsened_over_5px_images']}张，超过10 px有{comparison['worsened_over_10px_images']}张。SR/SL分别有{comparison['sr_worsened_images']}/{comparison['sl_worsened_images']}张恶化。正数dy表示预测低于标注，负数表示预测高于标注；逐点`新-旧`正数表示最新版恶化。
 
 ## 来源分组（逐图平均误差）
 
@@ -352,7 +407,7 @@ def write_report(path: Path, manifest: dict) -> None:
 |---|---:|---:|---:|---:|
 {point_rows}
 
-`打开对比页面.html`可按最新版改善、恶化和误差逐张查看；绿色是真值，洋红是线上基线，青色是最新版。
+`打开对比页面.html`可按整图恶化、局部点恶化、SR/SL恶化等条件逐张查看，并可在浏览器本地保存判断、导出人工复核CSV。绿色是真值，洋红是旧版，青色是最新版。
 """,
         encoding="utf-8",
     )
@@ -394,6 +449,7 @@ def build_comparison(args: argparse.Namespace) -> dict:
         improvement = None
         if old_metrics["mean_error_px"] is not None and new_metrics["mean_error_px"] is not None:
             improvement = rounded(old_metrics["mean_error_px"] - new_metrics["mean_error_px"])
+        point_comparison = compare_point_metrics(old_metrics, new_metrics)
         preview = f"previews/{index:04d}_{image_path.stem}.jpg"
         render_preview(image_path, label, old_prediction, new_prediction, old_metrics, new_metrics, staging / preview)
         samples.append(
@@ -404,6 +460,7 @@ def build_comparison(args: argparse.Namespace) -> dict:
                 "old_rejection": old_rejections[image_path.name], "new_rejection": new_rejections[image_path.name],
                 "old_inference_ms": old_times[image_path.name], "new_inference_ms": new_times[image_path.name],
                 "old_metrics": old_metrics, "new_metrics": new_metrics,
+                **point_comparison,
             }
         )
         print(f"[metrics {index}/{len(pairs)}] {image_path.name} old={old_metrics['mean_error_px']} new={new_metrics['mean_error_px']}", flush=True)
@@ -430,7 +487,13 @@ def build_comparison(args: argparse.Namespace) -> dict:
     write_csv(staging / "逐图对比.csv", samples)
     (staging / "review_data.js").write_text(
         "window.POSE_COMPARISON=" + json.dumps(
-            {"summary": summary, "comparison": manifest["comparison"], "samples": samples},
+            {
+                "summary": summary,
+                "comparison": manifest["comparison"],
+                "configuration": manifest["configuration"],
+                "review_key": f"pose-comparison-{manifest['models']['old']['sha256'][:12]}-{manifest['models']['new']['sha256'][:12]}-imgsz{args.imgsz}",
+                "samples": samples,
+            },
             ensure_ascii=False, separators=(",", ":"),
         ) + ";\n",
         encoding="utf-8",
