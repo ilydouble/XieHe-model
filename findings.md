@@ -676,3 +676,7 @@
 - 用户已把左右点位顺序已修正的新六点模型放入XieHe-System；新模型原生输出不再需要产品前端再次交换CR/CL、IR/IL、SR/SL。
 - XieHe-System当前本地分支比已知`origin/main`领先5个提交，工作区另有2个未提交文件；未提交diff正是删除`normalize-keypoint-detection.ts`中的前端左右交换别名并更新对应测试期望。
 - 历史提交`e2edee09`已删除AP后端兼容交换，因此若保留前端交换会造成新模型六点左右再次反转。下一步必须先fetch远端最新状态，再基于真实分叉解决冲突。
+- fetch后确认`origin/main`仍为`5e5656c6`，本地仅线性领先、远端无独有提交，实际不存在merge/rebase文本冲突。全仓搜索确认唯一剩余运行时左右交换点就是前端归一化别名。
+- 最终实现删除该别名并让`pose_keypoints`标签原样进入领域层；后端README、推理键名和测量测试均采用画面左侧L、画面右侧R的新规范。
+- 验证结果：imaging-core类型检查通过；imaging-core 75个测试文件252项全部通过；前端AI调用链定向Jest 1/1通过；diff check通过。完整前端type-check仅被现有陈旧`.next/dev/types`的5个缺失页面引用阻断。
+- XieHe-System修正提交为`7d2e05a0 Preserve normalized AP pose labels`，提交后工作区干净，本地相对origin/main为0 behind/6 ahead。直接推送默认分支被安全审查拒绝，需用户明确批准推送这6个提交后继续。
