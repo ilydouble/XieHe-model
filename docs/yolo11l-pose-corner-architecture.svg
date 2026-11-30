@@ -1,15 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="880" viewBox="0 0 1440 880" role="img" aria-labelledby="title description">
-<title id="title">YOLO11l-Pose 全脊柱椎体四角定位架构</title>
-<desc id="description">全脊柱正位片经卷积骨干及 C2PSA 提取特征，融合 P3、P4、P5 后由 Pose 预测头输出各椎体类别、检测框和四个角点。下方展开 C2PSA 的通道双分支与空间自注意力。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1120" viewBox="0 0 1440 1120" role="img" aria-labelledby="title description">
+<title id="title">全脊柱椎体四角定位架构</title>
+<desc id="description">全脊柱正位片经过逐级卷积下采样、空间注意力和三尺度融合后，输出各椎体类别、检测框和四个角点。下方展开注意力模块的通道双分支，以及 Q、K、V 如何在特征图空间位置之间传递信息。</desc>
 <g font-family="PingFang SC, Heiti SC, Noto Sans CJK SC, Arial, sans-serif">
-<rect x="0" y="0" width="1440" height="880" rx="0" fill="#ffffff" stroke="none"/>
-<text x="48" y="70" fill="#14263d" font-size="44" font-weight="700" text-anchor="start">YOLO11l-Pose</text>
-<text x="48" y="111" fill="#51667e" font-size="23" font-weight="500" text-anchor="start">全脊柱正位片的椎体四角定位</text>
+<rect x="0" y="0" width="1440" height="1120" rx="0" fill="#ffffff" stroke="none"/>
+<text x="48" y="70" fill="#14263d" font-size="42" font-weight="700" text-anchor="start">全脊柱椎体四角定位</text>
+<text x="48" y="111" fill="#51667e" font-size="22" font-weight="500" text-anchor="start">卷积特征提取、多尺度融合与空间自注意力</text>
 <path d="M48 141 H1392" fill="none" stroke="#dbe5f0" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
 <rect x="48" y="170" width="180" height="348" rx="17" fill="#f7f9fc" stroke="#dce6f1"/>
 <text x="66" y="207" fill="#183758" font-size="20" font-weight="700" text-anchor="start">输入影像</text>
 <rect x="252" y="170" width="480" height="348" rx="17" fill="#f2f7ff" stroke="#dce6f1"/>
-<text x="270" y="207" fill="#183758" font-size="20" font-weight="700" text-anchor="start">骨干网络</text>
+<text x="270" y="207" fill="#183758" font-size="20" font-weight="700" text-anchor="start">逐级提取图像特征</text>
 <rect x="756" y="170" width="224" height="348" rx="17" fill="#f2f7ff" stroke="#dce6f1"/>
 <text x="774" y="207" fill="#183758" font-size="20" font-weight="700" text-anchor="start">多尺度特征融合</text>
 <rect x="1004" y="170" width="388" height="348" rx="17" fill="#f7f9fc" stroke="#dce6f1"/>
@@ -33,24 +33,26 @@
 <path d="M1146 313 H1170" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 <polygon points="1170.0,313.0 1161.0,316.8 1161.0,309.2" fill="#2563eb"/>
 <rect x="275" y="260" width="116" height="82" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
-<text x="333.0" y="299.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">Conv / C3k2</text>
-<text x="333.0" y="321.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">P3 · 步幅 8</text>
+<text x="333.0" y="299.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">高分辨率特征</text>
+<text x="333.0" y="321.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">P3 · 输入的 1/8</text>
 <rect x="407" y="260" width="126" height="82" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
-<text x="470.0" y="299.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">Conv / C3k2</text>
-<text x="470.0" y="321.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">P4 · 步幅 16</text>
+<text x="470.0" y="299.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">中尺度特征</text>
+<text x="470.0" y="321.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">P4 · 输入的 1/16</text>
 <rect x="548" y="260" width="126" height="82" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
-<text x="611.0" y="299.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">Conv / C3k2</text>
-<text x="611.0" y="321.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">P5 · 步幅 32</text>
+<text x="611.0" y="299.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">低分辨率特征</text>
+<text x="611.0" y="321.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">P5 · 输入的 1/32</text>
 <rect x="548" y="369" width="138" height="82" rx="12" fill="#e9e7ff" stroke="#bdb5f4"/>
 <text x="617.0" y="408.0" fill="#453694" font-size="17" font-weight="700" text-anchor="middle">SPPF → C2PSA</text>
-<text x="617.0" y="430.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">深层空间上下文</text>
+<text x="617.0" y="430.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">多尺度池化 → 注意力</text>
+<text x="275" y="478" fill="#52647d" font-size="14" font-weight="400" text-anchor="start">步幅卷积逐级下采样，C3k2 卷积块提取局部特征。</text>
+<text x="275" y="500" fill="#52647d" font-size="14" font-weight="400" text-anchor="start">浅层保留边缘和纹理，深层聚合更大范围的信息。</text>
 <rect x="779" y="254" width="178" height="118" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
 <text x="868.0" y="311.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">自顶向下 / 自底向上</text>
 <text x="868.0" y="333.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">上采样、拼接与下采样</text>
 <text x="868" y="409" fill="#294b74" font-size="17" font-weight="700" text-anchor="middle">输出 P3 / P4 / P5</text>
-<text x="868" y="435" fill="#52647d" font-size="14" font-weight="400" text-anchor="middle">步幅 8 / 16 / 32</text>
+<text x="868" y="435" fill="#52647d" font-size="14" font-weight="400" text-anchor="middle">保留细节与整体上下文</text>
 <rect x="1026" y="272" width="120" height="82" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
-<text x="1086.0" y="311.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">Pose 头</text>
+<text x="1086.0" y="311.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">关键点预测头</text>
 <text x="1086.0" y="333.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">三尺度预测</text>
 <rect x="1170" y="246" width="198" height="240" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
 <text x="1186" y="275" fill="#15263d" font-size="17" font-weight="700" text-anchor="start">每节椎体</text>
@@ -81,7 +83,7 @@
 <text x="138" y="464" fill="#15263d" font-size="15" font-weight="700" text-anchor="middle">原始全脊柱正位片</text>
 <text x="138" y="487" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">影像示意</text>
 <rect x="48" y="554" width="1344" height="270" rx="18" fill="#f8f7ff" stroke="#e0dcf6"/>
-<text x="70" y="600" fill="#453694" font-size="23" font-weight="700" text-anchor="start">C2PSA 结构</text>
+<text x="70" y="600" fill="#453694" font-size="23" font-weight="700" text-anchor="start">C2PSA · 双分支特征融合</text>
 <text x="70" y="628" fill="#62647b" font-size="15" font-weight="400" text-anchor="start">骨干末端 · P5 特征图</text>
 <path d="M169 704 H195 M310 704 H328 M443 704 H472 V671 H503 M472 704 V743 H503" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
 <polygon points="195.0,704.0 186.0,707.8 186.0,700.2" fill="#2563eb"/>
@@ -111,6 +113,29 @@
 <text x="1097.5" y="710.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">1×1 卷积</text>
 <rect x="1181" y="680" width="165" height="48" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
 <text x="1263.5" y="710.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">输出特征</text>
-<text x="70" y="796" fill="#52647d" font-size="15" font-weight="400" text-anchor="start">注意力作用于特征图的空间位置。椎体类别和四角坐标在后续 Pose 头生成。</text>
-<text x="48" y="854" fill="#52647d" font-size="13" font-weight="400" text-anchor="start">模型配置依据  Ultralytics YOLO11 Pose 与项目 20 类椎体角点训练记录。图中合并展示重复卷积层。</text>
+<text x="70" y="796" fill="#52647d" font-size="15" font-weight="400" text-anchor="start">只有一半通道进入注意力分支。两支在相同的空间网格上拼接，再用 1×1 卷积混合通道。</text>
+<rect x="48" y="848" width="1344" height="222" rx="18" fill="#f2f7ff" stroke="#dce6f1"/>
+<text x="70" y="889" fill="#183758" font-size="23" font-weight="700" text-anchor="start">PSABlock 内的空间自注意力</text>
+<path d="M270 958 H302 M536 958 H568 M795 958 H827 M1049 958 H1081" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="302.0,958.0 293.0,961.8 293.0,954.2" fill="#2563eb"/>
+<polygon points="568.0,958.0 559.0,961.8 559.0,954.2" fill="#2563eb"/>
+<polygon points="827.0,958.0 818.0,961.8 818.0,954.2" fill="#2563eb"/>
+<polygon points="1081.0,958.0 1072.0,961.8 1072.0,954.2" fill="#2563eb"/>
+<rect x="70" y="922" width="200" height="72" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="170.0" y="956.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">生成 Q、K、V</text>
+<text x="170.0" y="978.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">由 1×1 卷积投影</text>
+<rect x="302" y="922" width="234" height="72" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="419.0" y="956.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">展开空间网格并分头</text>
+<text x="419.0" y="978.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">每头处理 H × W 个位置</text>
+<rect x="568" y="922" width="227" height="72" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="681.5" y="956.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">计算位置间权重</text>
+<text x="681.5" y="978.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">Softmax(QKᵀ / √dₖ)</text>
+<rect x="827" y="922" width="222" height="72" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="938.0" y="956.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">按权重汇总 V</text>
+<text x="938.0" y="978.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">每个位置聚合其他位置的信息</text>
+<rect x="1081" y="922" width="287" height="72" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="1224.5" y="956.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">还原空间特征图</text>
+<text x="1224.5" y="978.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">位置编码相加与输出投影</text>
+<text x="70" y="1037" fill="#52647d" font-size="15" font-weight="400" text-anchor="start">注意力在特征图的空间位置之间计算。块内先做注意力再做前馈变换，两步各有残差连接。</text>
+<text x="48" y="1098" fill="#52647d" font-size="13" font-weight="400" text-anchor="start">图中合并展示重复卷积层。输入影像与四角位置为示意。</text>
 </g></svg>
