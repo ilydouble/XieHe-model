@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="880" viewBox="0 0 1440 880" role="img" aria-labelledby="title description">
+<title id="title">YOLO11l-Pose 全脊柱椎体四角定位架构</title>
+<desc id="description">全脊柱正位片经卷积骨干及 C2PSA 提取特征，融合 P3、P4、P5 后由 Pose 预测头输出各椎体类别、检测框和四个角点。下方展开 C2PSA 的通道双分支与空间自注意力。</desc>
+<g font-family="PingFang SC, Heiti SC, Noto Sans CJK SC, Arial, sans-serif">
+<rect x="0" y="0" width="1440" height="880" rx="0" fill="#ffffff" stroke="none"/>
+<text x="48" y="70" fill="#14263d" font-size="44" font-weight="700" text-anchor="start">YOLO11l-Pose</text>
+<text x="48" y="111" fill="#51667e" font-size="23" font-weight="500" text-anchor="start">全脊柱正位片的椎体四角定位</text>
+<path d="M48 141 H1392" fill="none" stroke="#dbe5f0" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="48" y="170" width="180" height="348" rx="17" fill="#f7f9fc" stroke="#dce6f1"/>
+<text x="66" y="207" fill="#183758" font-size="20" font-weight="700" text-anchor="start">输入影像</text>
+<rect x="252" y="170" width="480" height="348" rx="17" fill="#f2f7ff" stroke="#dce6f1"/>
+<text x="270" y="207" fill="#183758" font-size="20" font-weight="700" text-anchor="start">骨干网络</text>
+<rect x="756" y="170" width="224" height="348" rx="17" fill="#f2f7ff" stroke="#dce6f1"/>
+<text x="774" y="207" fill="#183758" font-size="20" font-weight="700" text-anchor="start">多尺度特征融合</text>
+<rect x="1004" y="170" width="388" height="348" rx="17" fill="#f7f9fc" stroke="#dce6f1"/>
+<text x="1022" y="207" fill="#183758" font-size="20" font-weight="700" text-anchor="start">预测与输出</text>
+<path d="M228 301 H275" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="275.0,301.0 266.0,304.8 266.0,297.2" fill="#2563eb"/>
+<path d="M391 301 H407" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="407.0,301.0 398.0,304.8 398.0,297.2" fill="#2563eb"/>
+<path d="M533 301 H548" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="548.0,301.0 539.0,304.8 539.0,297.2" fill="#2563eb"/>
+<path d="M611 342 V369" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="611.0,369.0 607.2,360.0 614.8,360.0" fill="#2563eb"/>
+<path d="M340 260 V237 H744 V267 H779" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="779.0,267.0 770.0,270.8 770.0,263.2" fill="#2563eb"/>
+<path d="M470 260 V247 H730 V309 H779" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="779.0,309.0 770.0,312.8 770.0,305.2" fill="#2563eb"/>
+<path d="M686 410 H744 V351 H779" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="779.0,351.0 770.0,354.8 770.0,347.2" fill="#2563eb"/>
+<path d="M957 313 H1026" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="1026.0,313.0 1017.0,316.8 1017.0,309.2" fill="#2563eb"/>
+<path d="M1146 313 H1170" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="1170.0,313.0 1161.0,316.8 1161.0,309.2" fill="#2563eb"/>
+<rect x="275" y="260" width="116" height="82" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="333.0" y="299.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">Conv / C3k2</text>
+<text x="333.0" y="321.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">P3 · 步幅 8</text>
+<rect x="407" y="260" width="126" height="82" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="470.0" y="299.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">Conv / C3k2</text>
+<text x="470.0" y="321.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">P4 · 步幅 16</text>
+<rect x="548" y="260" width="126" height="82" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="611.0" y="299.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">Conv / C3k2</text>
+<text x="611.0" y="321.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">P5 · 步幅 32</text>
+<rect x="548" y="369" width="138" height="82" rx="12" fill="#e9e7ff" stroke="#bdb5f4"/>
+<text x="617.0" y="408.0" fill="#453694" font-size="17" font-weight="700" text-anchor="middle">SPPF → C2PSA</text>
+<text x="617.0" y="430.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">深层空间上下文</text>
+<rect x="779" y="254" width="178" height="118" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="868.0" y="311.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">自顶向下 / 自底向上</text>
+<text x="868.0" y="333.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">上采样、拼接与下采样</text>
+<text x="868" y="409" fill="#294b74" font-size="17" font-weight="700" text-anchor="middle">输出 P3 / P4 / P5</text>
+<text x="868" y="435" fill="#52647d" font-size="14" font-weight="400" text-anchor="middle">步幅 8 / 16 / 32</text>
+<rect x="1026" y="272" width="120" height="82" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="1086.0" y="311.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">Pose 头</text>
+<text x="1086.0" y="333.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">三尺度预测</text>
+<rect x="1170" y="246" width="198" height="240" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="1186" y="275" fill="#15263d" font-size="17" font-weight="700" text-anchor="start">每节椎体</text>
+<text x="1186" y="298" fill="#52647d" font-size="14" font-weight="400" text-anchor="start">类别 · 检测框 · 四角</text>
+<rect x="1214" y="323" width="114" height="110" rx="8" fill="#f4f8ff" stroke="#e0e9f5"/>
+<path d="M1237 351 L1302 345 L1307 402 L1231 407 Z" fill="none" stroke="#6e59bb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="1237" cy="351" r="4" fill="#6e59bb" stroke="#ffffff" stroke-width="1.4"/>
+<circle cx="1302" cy="345" r="4" fill="#6e59bb" stroke="#ffffff" stroke-width="1.4"/>
+<circle cx="1307" cy="402" r="4" fill="#6e59bb" stroke="#ffffff" stroke-width="1.4"/>
+<circle cx="1231" cy="407" r="4" fill="#6e59bb" stroke="#ffffff" stroke-width="1.4"/>
+<text x="1227" y="342" fill="#453694" font-size="11" font-weight="700" text-anchor="middle">TL</text>
+<text x="1308" y="339" fill="#453694" font-size="11" font-weight="700" text-anchor="middle">TR</text>
+<text x="1310" y="421" fill="#453694" font-size="11" font-weight="700" text-anchor="middle">BR</text>
+<text x="1221" y="425" fill="#453694" font-size="11" font-weight="700" text-anchor="middle">BL</text>
+<text x="1269" y="461" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">四角点示意</text>
+<rect x="94" y="230" width="88" height="201" rx="9" fill="#192a42" stroke="none"/>
+<path d="M119 246 C151 268 108 300 136 333 C161 362 141 399 150 414" fill="none" stroke="#4b6581" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="121" y="253" width="22" height="10" rx="2.5" fill="#beccdf" transform="rotate(13 132 258)"/>
+<rect x="127" y="267" width="22" height="10" rx="2.5" fill="#beccdf" transform="rotate(7 138 272)"/>
+<rect x="125" y="282" width="22" height="10" rx="2.5" fill="#beccdf" transform="rotate(-6 136 287)"/>
+<rect x="121" y="297" width="22" height="10" rx="2.5" fill="#beccdf" transform="rotate(-10 132 302)"/>
+<rect x="122" y="312" width="22" height="10" rx="2.5" fill="#beccdf" transform="rotate(-8 133 317)"/>
+<rect x="130" y="327" width="22" height="10" rx="2.5" fill="#beccdf" transform="rotate(-1 141 332)"/>
+<rect x="138" y="342" width="22" height="10" rx="2.5" fill="#beccdf" transform="rotate(7 149 347)"/>
+<rect x="141" y="358" width="22" height="10" rx="2.5" fill="#beccdf" transform="rotate(10 152 363)"/>
+<rect x="137" y="374" width="22" height="10" rx="2.5" fill="#beccdf" transform="rotate(6 148 379)"/>
+<rect x="133" y="390" width="22" height="10" rx="2.5" fill="#beccdf" transform="rotate(0 144 395)"/>
+<text x="138" y="464" fill="#15263d" font-size="15" font-weight="700" text-anchor="middle">原始全脊柱正位片</text>
+<text x="138" y="487" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">影像示意</text>
+<rect x="48" y="554" width="1344" height="270" rx="18" fill="#f8f7ff" stroke="#e0dcf6"/>
+<text x="70" y="600" fill="#453694" font-size="23" font-weight="700" text-anchor="start">C2PSA 结构</text>
+<text x="70" y="628" fill="#62647b" font-size="15" font-weight="400" text-anchor="start">骨干末端 · P5 特征图</text>
+<path d="M169 704 H195 M310 704 H328 M443 704 H472 V671 H503 M472 704 V743 H503" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="195.0,704.0 186.0,707.8 186.0,700.2" fill="#2563eb"/>
+<polygon points="328.0,704.0 319.0,707.8 319.0,700.2" fill="#2563eb"/>
+<polygon points="503.0,671.0 494.0,674.8 494.0,667.2" fill="#2563eb"/>
+<polygon points="503.0,743.0 494.0,746.8 494.0,739.2" fill="#2563eb"/>
+<path d="M843 671 H881 V704 H909" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="909.0,704.0 900.0,707.8 900.0,700.2" fill="#2563eb"/>
+<path d="M843 743 H881 V704" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M1014 704 H1040 M1155 704 H1181" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<polygon points="1040.0,704.0 1031.0,707.8 1031.0,700.2" fill="#2563eb"/>
+<polygon points="1181.0,704.0 1172.0,707.8 1172.0,700.2" fill="#2563eb"/>
+<rect x="70" y="680" width="99" height="48" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="119.5" y="710.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">输入特征</text>
+<rect x="195" y="680" width="115" height="48" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="252.5" y="710.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">1×1 卷积</text>
+<rect x="328" y="680" width="115" height="48" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="385.5" y="710.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">通道均分</text>
+<rect x="503" y="648" width="340" height="46" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="673.0" y="677.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">一半通道直接通过</text>
+<rect x="503" y="710" width="340" height="66" rx="12" fill="#ece9ff" stroke="#cfc6fa"/>
+<text x="673.0" y="741.0" fill="#453694" font-size="17" font-weight="700" text-anchor="middle">另一半通道通过堆叠的 PSABlock</text>
+<text x="673.0" y="763.0" fill="#52647d" font-size="13" font-weight="400" text-anchor="middle">空间多头自注意力与前馈网络，各含残差连接</text>
+<rect x="909" y="680" width="105" height="48" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="961.5" y="710.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">通道拼接</text>
+<rect x="1040" y="680" width="115" height="48" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="1097.5" y="710.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">1×1 卷积</text>
+<rect x="1181" y="680" width="165" height="48" rx="12" fill="#ffffff" stroke="#d8e2ef"/>
+<text x="1263.5" y="710.0" fill="#15263d" font-size="17" font-weight="700" text-anchor="middle">输出特征</text>
+<text x="70" y="796" fill="#52647d" font-size="15" font-weight="400" text-anchor="start">注意力作用于特征图的空间位置。椎体类别和四角坐标在后续 Pose 头生成。</text>
+<text x="48" y="854" fill="#52647d" font-size="13" font-weight="400" text-anchor="start">模型配置依据  Ultralytics YOLO11 Pose 与项目 20 类椎体角点训练记录。图中合并展示重复卷积层。</text>
+</g></svg>
