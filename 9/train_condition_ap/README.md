@@ -1,0 +1,40 @@
+# AP 椎体角点坐标提示训练
+
+本实验沿用目录 `6-train_ap_model` 的 AP 椎体角点任务和 YOLO Pose 标签格式。图像以原有 3 通道进入 Backbone 和 Neck。每张图的提示由零个或多个 `[vertebra_id, corner_id, x, y]` 组成。椎体和角点编号做独热编码，坐标以数值输入两层 MLP。模型在提示之间做掩码平均，再为 Pose Head 的 P3、P4、P5 特征分别生成通道缩放和偏置：
+
+```text
+F' = (1 + Δγ) × F + β
+```
+
+提示不生成热力图。新分支初始输出零，空提示直接走原 YOLO 前向。加载时复制检查点中的实际网络模块，默认冻结原 YOLO 参数和 BatchNorm 统计量，只训练 FiLM。指定 `--fine-tune-yolo` 可同时微调原 YOLO。YOLO11l 的提示分支增加 85,344 个参数，FP32 权重占 333.4 KiB。
+
+## 训练
+
+从仓库根目录执行：
+
+```bash
+python -m pip install -r 9/train_condition_ap/requirements.txt
+
+python 9/train_condition_ap/train.py \
+  --weights 6-train_ap_model/runs/corner/corner_20class_roi_mixed_v1-2/weights/best.pt \
+  --data 6-train_ap_model/corner_data_roi_mixed.yaml \
+  --device 0 --epochs 200 --batch 16 --imgsz 640 --name film_l
+```
+
+`--weights` 使用与数据集椎体 ID、类名和四角形状匹配的 AP Pose 检查点。目录 `6` 中的 18 类权重需要匹配的 18 类数据配置。省略 `--data` 时使用目录 `6` 的标准角点数据配置。
+
+训练从增强后仍可见、坐标有效的标签中，每图随机取 1–3 个提示，并以 20% 概率整图留空。姿态损失仍监督全部原始标注。常规验证以空提示运行，`best.pt` 按该验证结果保存。测试带提示的行为可直接使用 `last.pt`。衡量提示带来的收益时，在相同留出图像上对比有无提示，定位误差只统计未提供的角点。
+
+## 单张图推理
+
+```bash
+python 9/train_condition_ap/predict.py \
+  --weights 9/train_condition_ap/runs/film_l/weights/last.pt \
+  --image /path/to/ap.jpg \
+  --points '[[3,0,0.45,0.62],[8,2,0.56,0.72]]'
+```
+
+- `vertebra_id` 沿用数据集类别编号，例如 `3` 对应 `V3`。
+- `corner_id` 为 `0=TL`、`1=TR`、`2=BR`、`3=BL`。
+- `x` 和 `y` 以输入原图的宽、高归一化，范围为 `[0,1]`。推理入口将提示换算到 letterbox 后的坐标系。
+- 省略 `--points` 即为空提示。命令输出 JSON，框和关键点均采用原图像素坐标。提示参与模型预测，输出坐标由 Pose Head 回归。
