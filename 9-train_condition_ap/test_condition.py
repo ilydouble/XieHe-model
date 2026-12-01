@@ -30,6 +30,25 @@ def test_sampling_respects_image_and_visibility():
     assert not sample_prompts(batch, dropout=0)[1].any()
 
 
+def test_whole_vertebra_sampling_and_sparse_fallback():
+    visible = [[0.2, 0.3, 2], [0.4, 0.3, 2], [0.4, 0.5, 2], [0.2, 0.5, 2]]
+    batch = {
+        "img": torch.zeros(3, 3, 64, 64),
+        "cls": torch.tensor([[3], [7]]),
+        "batch_idx": torch.tensor([0, 1]),
+        "keypoints": torch.tensor([visible, [visible[0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]]),
+    }
+    points, mask = sample_prompts(batch, max_points=2, dropout=0, whole_vertebra_probability=1)
+    torch.testing.assert_close(mask.sum(dim=1), torch.tensor([4, 1, 0]))
+    torch.testing.assert_close(points[0, :, 0], torch.full((4,), 3.0))
+    torch.testing.assert_close(points[0, :, 1], torch.arange(4, dtype=torch.float32))
+    torch.testing.assert_close(points[1, mask[1]], torch.tensor([[7, 0, 0.2, 0.3]]))
+
+    for key in ("cls", "batch_idx", "keypoints"):
+        batch[key] = batch[key][:0]
+    assert not sample_prompts(batch, max_points=2, dropout=0.4, whole_vertebra_probability=0.4)[1].any()
+
+
 def test_condition_forward_and_prediction():
     base = PoseModel("yolo11n-pose.yaml", nc=20, data_kpt_shape=[4, 3], verbose=False).eval()
     # Parameter-free module differences from older checkpoints must be preserved.

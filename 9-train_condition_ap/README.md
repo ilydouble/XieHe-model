@@ -8,7 +8,32 @@ F' = (1 + Δγ) × F + β
 
 提示不生成热力图。新分支初始输出零，空提示直接走原 YOLO 前向。加载时复制检查点中的实际网络模块，默认冻结原 YOLO 参数和 BatchNorm 统计量，只训练 FiLM。指定 `--fine-tune-yolo` 可同时微调原 YOLO。YOLO11l 的提示分支增加 85,344 个参数，FP32 权重占 333.4 KiB。
 
-## 训练
+## 两阶段训练
+
+从仓库根目录运行。示例从目录 `6` 的 20 类检查点启动，并沿用原图与 ROI 混合数据。
+
+```bash
+python -m pip install -r 9-train_condition_ap/requirements.txt
+
+python 9-train_condition_ap/train_two_stage.py \
+  --weights 6-train_ap_model/runs/corner/corner_20class_roi_mixed_v1-2/weights/best.pt \
+  --data 6-train_ap_model/corner_data_roi_mixed.yaml \
+  --device 0 --imgsz 800 --batch 4 --workers 4 --name film_ap_800 \
+  --stage1-epochs 8 --stage2-epochs 92
+```
+
+| 阶段 | 更新范围 | 学习率 | 提示采样 |
+| --- | --- | --- | --- |
+| 第一阶段 | FiLM | `1e-3` | 80% 随机 1–3 个可见角点，20% 空提示 |
+| 第二阶段 | YOLO 和 FiLM | YOLO `1e-5`，FiLM `1e-4` | 40% 空提示，40% 同一椎体四角，20% 随机 1–2 个可见角点 |
+
+两阶段各自使用 AdamW 和固定学习率。第二阶段从第一阶段的 `last.pt` 启动新优化器，YOLO 的 DFL 投影沿用 Ultralytics 的固定权重。若增强后没有四角完整的椎体，整椎体模式回退到可见的零散角点。两个阶段均使用轻微旋转、平移、缩放和亮度增强，Mosaic、MixUp、CutMix 与 Copy-Paste 均为 0。
+
+默认输出分别位于 `9-train_condition_ap/runs/film_ap_800-stage1/` 和 `9-train_condition_ap/runs/film_ap_800-stage2/`。如已完成第一阶段，可用 `--stage1-weights /path/to/stage1/weights/last.pt` 替换 `--weights`，直接开始第二阶段。
+
+常规验证和 `best.pt` 选择仍使用空提示。评估提示收益时，在相同留出图像上对比有无提示，只统计未提供的角点。
+
+## 单阶段训练
 
 从仓库根目录执行：
 
