@@ -13,9 +13,9 @@ F' = (1 + Δγ) × F + β
 从仓库根目录执行：
 
 ```bash
-python -m pip install -r 9/train_condition_ap/requirements.txt
+python -m pip install -r 9-train_condition_ap/requirements.txt
 
-python 9/train_condition_ap/train.py \
+python 9-train_condition_ap/train.py \
   --weights 6-train_ap_model/runs/corner/corner_20class_roi_mixed_v1-2/weights/best.pt \
   --data 6-train_ap_model/corner_data_roi_mixed.yaml \
   --device 0 --epochs 200 --batch 16 --imgsz 640 --name film_l
@@ -28,8 +28,8 @@ python 9/train_condition_ap/train.py \
 ## 单张图推理
 
 ```bash
-python 9/train_condition_ap/predict.py \
-  --weights 9/train_condition_ap/runs/film_l/weights/last.pt \
+python 9-train_condition_ap/predict.py \
+  --weights 9-train_condition_ap/runs/film_l/weights/last.pt \
   --image /path/to/ap.jpg \
   --points '[[3,0,0.45,0.62],[8,2,0.56,0.72]]'
 ```

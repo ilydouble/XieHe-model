@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REFERENCE = HERE.parents[1] / "6-train_ap_model"
+REFERENCE = HERE.parent / "6-train_ap_model"
 
 
 def main():
