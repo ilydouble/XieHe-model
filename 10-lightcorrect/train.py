@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Train LightCorrect on saved YOLO predictions and simulated doctor edits."""
+
+import argparse
+import json
+from pathlib import Path
+
+import cv2
+import numpy as np
+import torch
+from torch.nn import functional as F
+from torch.utils.data import DataLoader, Dataset
+
+from data import REPO, read_cases, read_image
+from lightcorrect import LightCorrect, Vertebra, interaction_input
+
+
+class InteractionDataset(Dataset):
+    """Draw one vertebra per image per epoch, using errors from its saved prediction."""
+
+    def __init__(self, cases, training):
+        self.cases = cases
+        self.training = training
+
+    def __len__(self):
+        return len(self.cases)
+
+    def __getitem__(self, index):
+        rng = np.random.default_rng(torch.randint(2**31, ()).item() if self.training else index)
+        case = self.cases[index]
+        examples = list(case.examples.values())
+
+        def difficulty(example):
+            errors = np.linalg.norm(example.truth - example.prediction.xy, axis=1)
+            return float(errors[example.visible].max())
+
+        # Mix the largest actual detector errors with ordinary examples.
+        example = max(examples, key=difficulty) if rng.random() < .5 else examples[rng.integers(len(examples))]
+        original, truth, visible = example.prediction, example.truth, example.visible
+        xy = original.xy.copy()
+        locked = original.locked.copy()
+        available = np.flatnonzero(visible)
+        previous = rng.integers(min(2, len(available) - 2) + 1) if self.training else 0
+        if previous:
+            accepted = rng.choice(available, size=previous, replace=False)
+            locked[accepted] = True
+            xy[accepted] = truth[accepted]
+        candidates = np.flatnonzero(visible & ~locked)
+        errors = np.linalg.norm(truth[candidates] - xy[candidates], axis=1)
+        edited = int(candidates[np.argmax(errors)] if rng.random() < .75 else rng.choice(candidates))
+        state = Vertebra(xy, original.confidence, locked)
+        crop, geometry, side = interaction_input(read_image(case.image), state, edited, truth[edited])
+        target = torch.from_numpy((truth - xy) / side)
+        supervise = visible & ~locked
+        supervise[edited] = False
+        return crop, geometry, target, torch.from_numpy(supervise), side
+
+
+def run_epoch(model, loader, device, optimizer=None):
+    model.train(optimizer is not None)
+    distance_total, point_total = 0.0, 0
+    with torch.set_grad_enabled(optimizer is not None):
+        for crop, geometry, target, visible, side in loader:
+            crop, geometry, target, visible = (t.to(device) for t in (crop, geometry, target, visible))
+            residual = model(crop, geometry) - target
+            if optimizer is not None:
+                optimizer.zero_grad(set_to_none=True)
+                loss = F.smooth_l1_loss(residual[visible], torch.zeros_like(residual[visible]), beta=0.03)
+                loss.backward()
+                optimizer.step()
+            px = residual.detach().norm(dim=-1) * side.to(device)[:, None]
+            distance_total += float(px[visible].sum())
+            point_total += int(visible.sum())
+    return distance_total / point_total
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", type=Path, default=REPO / "datasets/pose_corner_data")
+    parser.add_argument("--predictions", required=True, type=Path)
+    parser.add_argument("--output", type=Path, default=Path(__file__).parent / "runs/train")
+    parser.add_argument("--device", default="cpu", help="PyTorch device, e.g. cuda:0")
+    parser.add_argument("--epochs", type=int, default=30)
+    parser.add_argument("--batch", type=int, default=32)
+    parser.add_argument("--workers", type=int, default=0)
+    parser.add_argument("--limit", type=int, help="Use at most this many images per split for a smoke test")
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+    if min(args.epochs, args.batch, args.limit if args.limit is not None else 1) < 1:
+        parser.error("Epochs, batch and limit must be positive")
+    if any((args.output / filename).exists() for filename in ("metrics.jsonl", "best.pt", "last.pt")):
+        parser.error("The output already contains a run; choose a new output directory")
+    torch.manual_seed(args.seed)
+    cv2.setNumThreads(1)
+    device = torch.device(args.device)
+    train, train_stats = read_cases(args.data, args.predictions, "train", args.limit)
+    val, val_stats = read_cases(args.data, args.predictions, "val", args.limit)
+    print(json.dumps({"train": train_stats, "val": val_stats}), flush=True)
+    train_loader = DataLoader(InteractionDataset(train, True), batch_size=args.batch, shuffle=True,
+                              num_workers=args.workers)
+    val_loader = DataLoader(InteractionDataset(val, False), batch_size=args.batch, num_workers=args.workers)
+    model = LightCorrect().to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
+    args.output.mkdir(parents=True, exist_ok=True)
+    best = float("inf")
+    with (args.output / "metrics.jsonl").open("w", encoding="utf-8") as log:
+        for epoch in range(1, args.epochs + 1):
+            training = run_epoch(model, train_loader, device, optimizer)
+            validation = run_epoch(model, val_loader, device)
+            metrics = {"epoch": epoch, "train_mean_error_px": training, "val_mean_error_px": validation}
+            print(json.dumps(metrics), flush=True)
+            log.write(json.dumps(metrics) + "\n")
+            log.flush()
+            checkpoint = {"version": 1, "state_dict": model.state_dict(), "metrics": metrics}
+            temporary = args.output / "checkpoint.tmp"
+            torch.save(checkpoint, temporary)
+            temporary.replace(args.output / "last.pt")
+            if validation < best:
+                best = validation
+                torch.save(checkpoint, temporary)
+                temporary.replace(args.output / "best.pt")
+
+
+if __name__ == "__main__":
+    main()

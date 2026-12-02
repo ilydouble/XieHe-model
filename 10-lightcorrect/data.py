@@ -1,0 +1,126 @@
+"""Read saved detector predictions and match them to AP corner labels."""
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import sys
+
+import cv2
+import numpy as np
+
+from lightcorrect import CORNER_NAMES, Vertebra
+
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+from compare_corner_models import find_pairs, parse_corner_label
+
+
+@dataclass(frozen=True)
+class Example:
+    prediction: Vertebra
+    truth: np.ndarray
+    visible: np.ndarray
+
+
+@dataclass(frozen=True)
+class Case:
+    image: Path
+    examples: dict[int, Example]
+
+
+def read_image(path):
+    image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        raise ValueError(f"Cannot read image: {path}")
+    return image
+
+
+def read_predictions(path, shape):
+    """Accept the existing API's JSON and Ultralytics Results.to_json() output."""
+    content = json.loads(Path(path).read_text(encoding="utf-8"))
+    result = {}
+    if isinstance(content, dict):
+        height, width = shape
+        for name, expected in (("imageWidth", width), ("imageHeight", height)):
+            if name in content and content[name] != expected:
+                raise ValueError(f"{path}: {name} does not match the image")
+        for name, item in content["vertebrae"].items():
+            cls = int(name.removeprefix("V"))
+            confidence = item.get("confidence", 1.0)
+            if "corners" in item:
+                corners = [item["corners"][corner] for corner in CORNER_NAMES]
+                points = [(p["x"], p["y"], p.get("conf", confidence)) for p in corners]
+            else:
+                points = [(*item[corner], confidence) for corner in ("tl", "tr", "br", "bl")]
+            locked = item.get("locked_corners", [])
+            if any(type(i) is not int or not 0 <= i < 4 for i in locked):
+                raise ValueError(f"{path}: invalid locked corner")
+            result[cls] = make_vertebra(points, locked)
+    elif isinstance(content, list):
+        # If YOLO emits multiple candidates for a class, use its highest-confidence detection.
+        for item in sorted(content, key=lambda candidate: candidate["confidence"], reverse=True):
+            cls = int(item["class"])
+            kpts = item["keypoints"]
+            points = list(zip(kpts["x"], kpts["y"], kpts.get("visible", [item["confidence"]] * 4), strict=True))
+            if cls not in result:
+                result[cls] = make_vertebra(points)
+    else:
+        raise ValueError(f"{path}: expected an API prediction object or Ultralytics detection list")
+    return result
+
+
+def make_vertebra(points, locked=()):
+    data = np.array(points, dtype=np.float32)
+    if data.shape != (4, 3) or not np.isfinite(data).all():
+        raise ValueError("A vertebra prediction needs four finite (x, y, confidence) values")
+    mask = np.isin(np.arange(4), locked)
+    return Vertebra(data[:, :2], data[:, 2].clip(0, 1), mask)
+
+
+def prediction_payload(vertebrae, shape):
+    height, width = shape
+    return {
+        "imageWidth": width, "imageHeight": height,
+        "vertebrae": {
+            f"V{cls}": {
+                "class_id": cls,
+                "corners": {corner: {"x": float(x), "y": float(y), "conf": float(conf)}
+                            for corner, (x, y), conf in zip(CORNER_NAMES, state.xy, state.confidence)},
+                "locked_corners": np.flatnonzero(state.locked).tolist(),
+            }
+            for cls, state in sorted(vertebrae.items())
+        },
+    }
+
+
+def read_cases(data, predictions, split, limit=None):
+    pairs = find_pairs(data / "images" / split, data / "labels" / split, limit)
+    counts = {"images": len(pairs), "eligible_vertebrae": 0,
+              "unmatched_vertebrae": 0, "insufficient_visible_corners": 0}
+    cases = []
+    for image, label in pairs:
+        prediction = predictions / split / f"{image.stem}.json"
+        if not prediction.is_file():
+            prediction = predictions / split / f"{image.stem}_result.json"
+        height, width = read_image(image).shape
+        found = read_predictions(prediction, (height, width))
+        examples = {}
+        for cls, truth in parse_corner_label(label, width, height).items():
+            if cls not in found:
+                counts["unmatched_vertebrae"] += 1
+                continue
+            target = np.array(truth.keypoints, dtype=np.float32)
+            visible = target[:, 2] > 0
+            if visible.sum() < 2:
+                counts["insufficient_visible_corners"] += 1
+                continue
+            if found[cls].locked.any():
+                raise ValueError(f"{prediction}: training and evaluation need the initial prediction")
+            examples[cls] = Example(found[cls], target[:, :2], visible)
+        if examples:
+            cases.append(Case(image, examples))
+            counts["eligible_vertebrae"] += len(examples)
+    if not cases:
+        raise ValueError(f"No eligible vertebrae in {split}")
+    return cases, counts
