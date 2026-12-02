@@ -25,9 +25,11 @@ python 9-train_condition_ap/train_two_stage.py \
 | 阶段 | 更新范围 | 学习率 | 提示采样 |
 | --- | --- | --- | --- |
 | 第一阶段 | FiLM | `1e-3` | 80% 随机 1–3 个可见角点，20% 空提示 |
-| 第二阶段 | YOLO 和 FiLM | YOLO `1e-5`，FiLM `1e-4` | 40% 空提示，40% 同一椎体四角，20% 随机 1–2 个可见角点 |
+| 第二阶段 | YOLO 和 FiLM | YOLO `1e-5`，FiLM `1e-4` | 40% 空提示，30% 同一椎体四角，15% 随机 1–2 点，15% 随机 3 个或更多点 |
 
-两阶段各自使用 AdamW 和固定学习率。第二阶段从第一阶段的 `last.pt` 启动新优化器，YOLO 的 DFL 投影沿用 Ultralytics 的固定权重。若增强后没有四角完整的椎体，整椎体模式回退到可见的零散角点。两个阶段均使用轻微旋转、平移、缩放和亮度增强，Mosaic、MixUp、CutMix 与 Copy-Paste 均为 0。
+第二阶段按图随机选提示模式。多个散点模式在 3 到「可见点总数减 1」之间随机选数量，并从不同位置抽取可见点。例如 72 个点都可见时，随机组合可以包含 3–71 个点。`--stage2-max-points 12` 可限制这一模式的最大数量，`--stage2-variable-probability 0` 可恢复原来的 40% 空提示、40% 同一椎体四角、20% 随机 1–2 点。图片凑不齐所选模式时，会回退到少量可见散点。
+
+两阶段各自使用 AdamW 和固定学习率。第二阶段从第一阶段的 `last.pt` 启动新优化器，YOLO 的 DFL 投影沿用 Ultralytics 的固定权重。两个阶段均使用轻微旋转、平移、缩放和亮度增强，Mosaic、MixUp、CutMix 与 Copy-Paste 均为 0。
 
 默认输出分别位于 `9-train_condition_ap/runs/film_ap_800-stage1/` 和 `9-train_condition_ap/runs/film_ap_800-stage2/`。如已完成第一阶段，可用 `--stage1-weights /path/to/stage1/weights/last.pt` 替换 `--weights`，直接开始第二阶段。
 

@@ -42,7 +42,14 @@ class CoordinateFiLM(nn.Module):
         return output
 
 
-def sample_prompts(batch, max_points=3, dropout=0.2, whole_vertebra_probability=0.0):
+def sample_prompts(
+    batch,
+    max_points=3,
+    dropout=0.2,
+    whole_vertebra_probability=0.0,
+    variable_probability=0.0,
+    max_variable_points=80,
+):
     """Draw visible labels from the final augmented, normalized keypoint tensor."""
     keypoints = batch["keypoints"]
     batch_size = batch["img"].shape[0]
@@ -57,13 +64,23 @@ def sample_prompts(batch, max_points=3, dropout=0.2, whole_vertebra_probability=
 
     # Include invalid padding so topk always has enough entries, even for empty labels.
     eligible = (in_image[..., None] & valid).flatten(1)
+    capacity = max_points
+    if variable_probability:
+        capacity = max(max_points, min(max_variable_points, eligible.shape[1]))
     scores = torch.rand(eligible.shape, device=device).masked_fill(~eligible, -1)
-    scores = F.pad(scores, (0, max_points), value=-1)
-    padded_points = F.pad(candidates.reshape(-1, 4), (0, 0, 0, max_points))
-    scores, selected = scores.topk(max_points, dim=1)
+    scores = F.pad(scores, (0, capacity), value=-1)
+    padded_points = F.pad(candidates.reshape(-1, 4), (0, 0, 0, capacity))
+    scores, selected = scores.topk(capacity, dim=1)
     counts = torch.randint(1, max_points + 1, (batch_size, 1), device=device)
     policy = torch.rand((batch_size, 1), device=device)
-    mask = (scores >= 0) & (torch.arange(max_points, device=device) < counts) & (policy >= dropout)
+    whole_end = dropout + whole_vertebra_probability
+    if variable_probability:
+        # Keep at least one labeled point out of the variable-size prompt.
+        upper = (eligible.sum(dim=1, keepdim=True) - 1).clamp(max=capacity)
+        use_variable = (policy >= whole_end) & (policy < whole_end + variable_probability) & (upper >= 3)
+        random_counts = 3 + (torch.rand_like(policy) * (upper - 2).clamp_min(1)).long()
+        counts = torch.where(use_variable, random_counts, counts)
+    mask = (scores >= 0) & (torch.arange(capacity, device=device) < counts) & (policy >= dropout)
     points = padded_points[selected]
     if not whole_vertebra_probability:
         return points, mask
@@ -71,13 +88,13 @@ def sample_prompts(batch, max_points=3, dropout=0.2, whole_vertebra_probability=
     complete = in_image & valid.all(dim=1)
     vertebra_scores = torch.rand(complete.shape, device=device).masked_fill(~complete, -1)
     best_score, vertebra_index = F.pad(vertebra_scores, (0, 1), value=-1).max(dim=1, keepdim=True)
-    use_whole = (policy >= dropout) & (policy < dropout + whole_vertebra_probability) & (best_score >= 0)
+    use_whole = (policy >= dropout) & (policy < whole_end) & (best_score >= 0)
     whole = F.pad(candidates, (0, 0, 0, 0, 0, 1))[vertebra_index.squeeze(1)]
 
     # If a crop contains no complete vertebra, fall back to the visible sparse points.
-    width = max(corners, max_points)
-    points = F.pad(points, (0, 0, 0, width - max_points))
-    mask = F.pad(mask, (0, width - max_points))
+    width = max(corners, capacity)
+    points = F.pad(points, (0, 0, 0, width - capacity))
+    mask = F.pad(mask, (0, width - capacity))
     whole = F.pad(whole, (0, 0, 0, width - corners))
     whole_mask = torch.arange(width, device=device) < corners
     return torch.where(use_whole[..., None], whole, points), torch.where(use_whole, whole_mask, mask)
@@ -165,9 +182,11 @@ class ConditionPoseTrainer(PoseTrainer):
 class StagedConditionPoseTrainer(ConditionPoseTrainer):
     """Use phase-specific prompt sampling and optimizer groups."""
 
-    def __init__(self, *, overrides, film_lr, yolo_lr=None):
+    def __init__(self, *, overrides, film_lr, yolo_lr=None, variable_probability=0.15, max_variable_points=None):
         self.film_lr = film_lr
         self.yolo_lr = yolo_lr
+        self.variable_probability = variable_probability
+        self.max_variable_points = max_variable_points
         super().__init__(overrides=overrides, fine_tune_yolo=yolo_lr is not None)
 
     def get_model(self, cfg=None, weights=None, verbose=True):
@@ -175,7 +194,18 @@ class StagedConditionPoseTrainer(ConditionPoseTrainer):
             raise ValueError("Joint fine-tuning requires a conditioned stage-one checkpoint")
         model = super().get_model(cfg, weights, verbose)
         if self.yolo_lr is not None:
-            model.prompt_mix = dict(max_points=2, dropout=0.4, whole_vertebra_probability=0.4)
+            # Preserve the original two-to-one balance of single-vertebra and sparse prompts.
+            whole_probability = (0.6 - self.variable_probability) * (2 / 3)
+            point_limit = self.max_variable_points or model.film.nc * model.film.nkpt
+            model.prompt_mix = dict(
+                max_points=2, dropout=0.4, whole_vertebra_probability=whole_probability,
+                variable_probability=self.variable_probability, max_variable_points=point_limit,
+            )
+            LOGGER.info(
+                f"Stage 2 prompt mix: empty=40%, sparse={0.6 - self.variable_probability - whole_probability:.1%}, "
+                f"single vertebra={whole_probability:.1%}, variable count={self.variable_probability:.1%} "
+                f"(up to {point_limit} points, keeping one visible point unprompted in variable-count mode)"
+            )
         return model
 
     def build_optimizer(self, model, name="AdamW", lr=0.001, momentum=0.9, decay=0.0, iterations=1e5):

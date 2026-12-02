@@ -49,6 +49,31 @@ def test_whole_vertebra_sampling_and_sparse_fallback():
     assert not sample_prompts(batch, max_points=2, dropout=0.4, whole_vertebra_probability=0.4)[1].any()
 
 
+def test_variable_prompts_cover_all_counts_and_keep_one_corner():
+    visible = torch.tensor([[0.2, 0.3, 2], [0.4, 0.3, 2], [0.4, 0.5, 2], [0.2, 0.5, 2]])
+    images = 256
+    batch = {
+        "img": torch.empty(images, 3, 1, 1),
+        "cls": torch.arange(4).repeat(images).view(-1, 1),
+        "batch_idx": torch.arange(images).repeat_interleave(4),
+        "keypoints": visible.repeat(images * 4, 1, 1),
+    }
+    with torch.random.fork_rng():
+        torch.manual_seed(23)
+        points, mask = sample_prompts(batch, max_points=2, dropout=0, variable_probability=1)
+        assert set(mask.sum(dim=1).tolist()) == set(range(3, 16))
+        prompt_ids = 4 * points[..., 0] + points[..., 1]
+        assert all(ids[selected].unique().numel() == selected.sum()
+                   for ids, selected in zip(prompt_ids, mask))
+
+        _, capped = sample_prompts(batch, max_points=2, dropout=0, variable_probability=1, max_variable_points=8)
+        assert set(capped.sum(dim=1).tolist()) == set(range(3, 9))
+
+    empty_labels = {**batch, "img": batch["img"][:1], "cls": batch["cls"][:0],
+                    "batch_idx": batch["batch_idx"][:0], "keypoints": batch["keypoints"][:0]}
+    assert not sample_prompts(empty_labels, max_points=2, dropout=0, variable_probability=1)[1].any()
+
+
 def test_condition_forward_and_prediction():
     base = PoseModel("yolo11n-pose.yaml", nc=20, data_kpt_shape=[4, 3], verbose=False).eval()
     # Parameter-free module differences from older checkpoints must be preserved.
