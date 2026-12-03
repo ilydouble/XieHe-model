@@ -35,6 +35,8 @@ python 10-lightcorrect/evaluate.py \
 
 特征按图保存为 FP16 张量。YOLO11l、800 输入时每图约 5 MB，全部约 12 GB。更换 YOLO 权重或输入尺寸时使用新的缓存目录。单图纠错时在下文命令中加 `--features /path/to/image.pt` 并使用 YOLO 特征版权重。同一椎体列出的多个修改会一次应用。评估对照的整体平移使用这些修改的平均位移。
 
+`train.py` 启动后显示训练集、验证集的缓存检查进度，并在每轮开头、首个批次及之后每 25 个批次输出进度。缺少某张片的预测或 P3 缓存时会给出路径，可重新运行 `prepare.py` 补齐。多进程模式等待单批数据超过 120 秒会报错，可用 `--loader-timeout` 调整，或用 `--workers 0` 核对单进程训练是否正常。
+
 ## 准备首次预测
 
 从仓库根目录执行。已有预测可放在 `predictions/{train,val,test}/`。每张图对应同名 `.json` 或 `_result.json`，支持 API 的 `vertebrae` 对象（含旧版 `tl/tr/br/bl` 坐标）和 Ultralytics 的 `Results.to_json()` 列表。用于训练和评估的 JSON 需要与标签共享同一椎体编号和角点顺序。按纵向顺序重新编号的 API 结果需要先核对编号。

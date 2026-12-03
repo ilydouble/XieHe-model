@@ -7,6 +7,7 @@ import sys
 
 import cv2
 import numpy as np
+from PIL import Image
 
 from lightcorrect import CORNER_NAMES, Vertebra
 
@@ -35,6 +36,18 @@ def read_image(path):
     if image is None:
         raise ValueError(f"Cannot read image: {path}")
     return image
+
+
+def read_image_shape(path):
+    """Read header dimensions for feature-only training, including EXIF rotation."""
+    with Image.open(path) as image:
+        if image.format in {"JPEG", "PNG"}:
+            width, height = image.size
+            # Pillow's PNG override decodes the full image when its header has no EXIF chunk.
+            if Image.Image.getexif(image).get(274) in {5, 6, 7, 8}:
+                return width, height
+            return height, width
+    return read_image(path).shape
 
 
 def read_predictions(path, shape):
@@ -107,16 +120,20 @@ def prediction_payload(vertebrae, shape):
     }
 
 
-def read_cases(data, predictions, split, limit=None):
+def read_cases(data, predictions, split, limit=None, *, feature_dir=None, progress=False):
     pairs = find_pairs(data / "images" / split, data / "labels" / split, limit)
     counts = {"images": len(pairs), "eligible_vertebrae": 0,
               "unmatched_vertebrae": 0, "insufficient_visible_corners": 0}
     cases = []
-    for image, label in pairs:
+    if progress:
+        print(f"[{split}] Loading labels and cached predictions for {len(pairs)} images", flush=True)
+    for index, (image, label) in enumerate(pairs, 1):
         prediction = predictions / split / f"{image.stem}.json"
         if not prediction.is_file():
             prediction = predictions / split / f"{image.stem}_result.json"
-        height, width = read_image(image).shape
+        if not prediction.is_file():
+            raise FileNotFoundError(f"{split}: no cached prediction for {image.name} in {predictions / split}")
+        height, width = read_image_shape(image) if feature_dir is not None else read_image(image).shape
         found = read_predictions(prediction, (height, width))
         examples = {}
         for cls, truth in parse_corner_label(label, width, height).items():
@@ -132,8 +149,15 @@ def read_cases(data, predictions, split, limit=None):
                 raise ValueError(f"{prediction}: training and evaluation need the initial prediction")
             examples[cls] = Example(found[cls], target[:, :2], visible)
         if examples:
+            if feature_dir is not None:
+                feature_file = feature_dir / f"{image.stem}.pt"
+                if not feature_file.is_file():
+                    raise FileNotFoundError(f"{split}: missing YOLO P3 feature cache: {feature_file}")
             cases.append(Case(image, (height, width), examples))
             counts["eligible_vertebrae"] += len(examples)
+        if progress and (index % 100 == 0 or index == len(pairs)):
+            print(f"[{split}] Checked {index}/{len(pairs)} images, "
+                  f"{counts['eligible_vertebrae']} eligible vertebrae", flush=True)
     if not cases:
         raise ValueError(f"No eligible vertebrae in {split}")
     return cases, counts

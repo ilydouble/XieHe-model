@@ -97,11 +97,13 @@ def collate_interactions(items):
     return tuple(torch.cat(values, dim=0) for values in zip(*items))
 
 
-def run_epoch(model, loader, device, optimizer=None):
+def run_epoch(model, loader, device, optimizer=None, *, progress_label=None):
     model.train(optimizer is not None)
     distance_total, point_total = 0.0, 0
+    if progress_label:
+        print(f"[{progress_label}] Starting {len(loader)} batches", flush=True)
     with torch.set_grad_enabled(optimizer is not None):
-        for crop, geometry, target, visible, side in loader:
+        for step, (crop, geometry, target, visible, side) in enumerate(loader, 1):
             crop, geometry, target, visible = (t.to(device) for t in (crop, geometry, target, visible))
             residual = model(crop, geometry) - target
             if optimizer is not None:
@@ -112,6 +114,9 @@ def run_epoch(model, loader, device, optimizer=None):
             px = residual.detach().norm(dim=-1) * side.to(device)[:, None]
             distance_total += float(px[visible].sum())
             point_total += int(visible.sum())
+            if progress_label and (step == 1 or step % 25 == 0 or step == len(loader)):
+                print(f"[{progress_label}] Batch {step}/{len(loader)}, "
+                      f"mean error {distance_total / point_total:.3f} px", flush=True)
     return distance_total / point_total
 
 
@@ -125,18 +130,27 @@ def main():
     parser.add_argument("--epochs", type=int, default=30)
     parser.add_argument("--batch", type=int, default=32)
     parser.add_argument("--workers", type=int, default=0)
+    parser.add_argument("--loader-timeout", type=int, default=120,
+                        help="Seconds to wait for a worker batch; 0 disables the timeout (default: 120)")
     parser.add_argument("--limit", type=int, help="Use at most this many images per split for a smoke test")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
     if min(args.epochs, args.batch, args.limit if args.limit is not None else 1) < 1:
         parser.error("Epochs, batch and limit must be positive")
+    if args.workers < 0 or args.loader_timeout < 0:
+        parser.error("Workers and loader timeout must be nonnegative")
     if any((args.output / filename).exists() for filename in ("metrics.jsonl", "best.pt", "last.pt")):
         parser.error("The output already contains a run; choose a new output directory")
     torch.manual_seed(args.seed)
     cv2.setNumThreads(1)
     device = torch.device(args.device)
-    train, train_stats = read_cases(args.data, args.predictions, "train", args.limit)
-    val, val_stats = read_cases(args.data, args.predictions, "val", args.limit)
+    print(f"Preparing LightCorrect on {device}, batch={args.batch}, workers={args.workers}", flush=True)
+    train_features = args.features / "train" if args.features is not None else None
+    val_features = args.features / "val" if args.features is not None else None
+    train, train_stats = read_cases(args.data, args.predictions, "train", args.limit,
+                                   feature_dir=train_features, progress=True)
+    val, val_stats = read_cases(args.data, args.predictions, "val", args.limit,
+                               feature_dir=val_features, progress=True)
     print(json.dumps({"train": train_stats, "val": val_stats}), flush=True)
     collate = None
     checkpoint_config = {"version": 1}
@@ -144,8 +158,8 @@ def main():
         train_data, val_data = InteractionDataset(train, True), InteractionDataset(val, False)
         model = LightCorrect()
     else:
-        train_data = FeatureInteractionDataset(train, args.features / "train", True)
-        val_data = FeatureInteractionDataset(val, args.features / "val", False)
+        train_data = FeatureInteractionDataset(train, train_features, True)
+        val_data = FeatureInteractionDataset(val, val_features, False)
         channels = train_data.context(train[0]).feature.shape[0]
         checkpoint_config = {"version": 2, "feature_channels": channels}
         model = YoloFeatureCorrect(channels)
@@ -153,17 +167,18 @@ def main():
         print(json.dumps({"train_interactions_per_epoch": sum(
             int(example.visible.sum()) - 1 for case in train for example in case.examples.values()
         )}), flush=True)
-    train_loader = DataLoader(train_data, batch_size=args.batch, shuffle=True,
-                              num_workers=args.workers, collate_fn=collate)
-    val_loader = DataLoader(val_data, batch_size=args.batch, num_workers=args.workers, collate_fn=collate)
+    loader_options = dict(batch_size=args.batch, num_workers=args.workers, collate_fn=collate,
+                          timeout=args.loader_timeout if args.workers else 0)
+    train_loader = DataLoader(train_data, shuffle=True, **loader_options)
+    val_loader = DataLoader(val_data, **loader_options)
     model.to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
     args.output.mkdir(parents=True, exist_ok=True)
     best = float("inf")
     with (args.output / "metrics.jsonl").open("w", encoding="utf-8") as log:
         for epoch in range(1, args.epochs + 1):
-            training = run_epoch(model, train_loader, device, optimizer)
-            validation = run_epoch(model, val_loader, device)
+            training = run_epoch(model, train_loader, device, optimizer, progress_label=f"train {epoch}/{args.epochs}")
+            validation = run_epoch(model, val_loader, device, progress_label=f"val {epoch}/{args.epochs}")
             metrics = {"epoch": epoch, "train_mean_error_px": training, "val_mean_error_px": validation}
             print(json.dumps(metrics), flush=True)
             log.write(json.dumps(metrics) + "\n")

@@ -85,7 +85,7 @@ def main():
         parser.error("Initial error must be in [0,1] and limit must be positive")
     feature_dir = args.features / args.split if args.features is not None else None
     model = (load_feature_model if feature_dir is not None else load_model)(args.weights, args.device)
-    cases, counts = read_cases(args.data, args.predictions, args.split, args.limit)
+    cases, counts = read_cases(args.data, args.predictions, args.split, args.limit, feature_dir=feature_dir)
     report = {
         "split": args.split, "min_initial_error": args.min_initial_error, "coverage": counts,
         "edit_protocol": "simultaneous" if feature_dir is not None else "sequential",

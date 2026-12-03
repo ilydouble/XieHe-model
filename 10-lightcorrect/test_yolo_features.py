@@ -1,8 +1,11 @@
+import json
+
 import numpy as np
 import pytest
 import torch
+from PIL import Image, PngImagePlugin
 
-from data import Case, Example, make_vertebra
+from data import Case, Example, make_vertebra, prediction_payload, read_cases, read_image, read_image_shape
 from train import FeatureInteractionDataset, collate_interactions
 from yolo_features import ImageFeatures, YoloFeatureCorrect, apply_feature_edits, feature_input
 
@@ -56,3 +59,36 @@ def test_dataset_covers_each_anchor_count_and_masks_supervision(setup, tmp_path)
     assert not (manual & pending).any()
     assert not pending[-1, 2:].any()
     assert collate_interactions([item, item])[0].shape == (8, 16, 8, 8)
+
+
+def test_image_header_matches_exif_adjusted_decode(tmp_path):
+    path = tmp_path / "rotated.jpg"
+    exif = Image.Exif()
+    exif[274] = 6
+    Image.new("L", (160, 120)).save(path, exif=exif)
+    assert read_image_shape(path) == read_image(path).shape == (160, 120)
+
+
+def test_png_shape_does_not_decode_pixels(tmp_path, monkeypatch):
+    path = tmp_path / "image.png"
+    Image.new("L", (160, 120)).save(path)
+
+    def fail(*args, **kwargs):
+        pytest.fail("Feature-only dataset scan decoded PNG pixels")
+
+    monkeypatch.setattr(PngImagePlugin.PngImageFile, "load", fail)
+    assert read_image_shape(path) == (120, 160)
+
+
+def test_reports_missing_features_during_dataset_scan(setup, tmp_path, capsys):
+    context, state, _ = setup
+    for folder in ("images/train", "labels/train", "predictions/train"):
+        (tmp_path / folder).mkdir(parents=True)
+    Image.new("L", context.shape[::-1]).save(tmp_path / "images/train/example.jpg")
+    (tmp_path / "labels/train/example.txt").write_text(
+        "3 .4 .4 .2 .2 .3 .3 2 .5 .3 2 .5 .5 2 .3 .5 2\n"
+    )
+    (tmp_path / "predictions/train/example.json").write_text(json.dumps(prediction_payload({3: state}, context.shape)))
+    with pytest.raises(FileNotFoundError, match=r"train: missing YOLO P3 feature cache: .*example\.pt"):
+        read_cases(tmp_path, tmp_path / "predictions", "train", feature_dir=tmp_path / "features/train", progress=True)
+    assert "[train] Loading labels and cached predictions for 1 images" in capsys.readouterr().out
