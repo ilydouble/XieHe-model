@@ -48,14 +48,24 @@ def read_predictions(path, shape):
         for name, item in content["vertebrae"].items():
             cls = int(name.removeprefix("V"))
             confidence = item.get("confidence", 1.0)
+            locked = item.get("locked_corners", [])
+            if not isinstance(locked, list) or any(type(i) is not int or not 0 <= i < 4 for i in locked):
+                raise ValueError(f"{path}: invalid locked corner")
             if "corners" in item:
                 corners = [item["corners"][corner] for corner in CORNER_NAMES]
                 points = [(p["x"], p["y"], p.get("conf", confidence)) for p in corners]
+                for index, corner in enumerate(corners):
+                    if "manually_corrected" not in corner:
+                        continue
+                    manual = corner["manually_corrected"]
+                    if type(manual) is not bool:
+                        raise ValueError(f"{path}: manually_corrected must be a boolean")
+                    if "locked_corners" in item and manual != (index in locked):
+                        raise ValueError(f"{path}: manually_corrected conflicts with locked_corners")
+                    if manual and index not in locked:
+                        locked.append(index)
             else:
                 points = [(*item[corner], confidence) for corner in ("tl", "tr", "br", "bl")]
-            locked = item.get("locked_corners", [])
-            if any(type(i) is not int or not 0 <= i < 4 for i in locked):
-                raise ValueError(f"{path}: invalid locked corner")
             result[cls] = make_vertebra(points, locked)
     elif isinstance(content, list):
         # If YOLO emits multiple candidates for a class, use its highest-confidence detection.
@@ -85,8 +95,10 @@ def prediction_payload(vertebrae, shape):
         "vertebrae": {
             f"V{cls}": {
                 "class_id": cls,
-                "corners": {corner: {"x": float(x), "y": float(y), "conf": float(conf)}
-                            for corner, (x, y), conf in zip(CORNER_NAMES, state.xy, state.confidence)},
+                "corners": {
+                    corner: {"x": float(x), "y": float(y), "conf": float(conf), "manually_corrected": bool(locked)}
+                    for corner, (x, y), conf, locked in zip(CORNER_NAMES, state.xy, state.confidence, state.locked)
+                },
                 "locked_corners": np.flatnonzero(state.locked).tolist(),
             }
             for cls, state in sorted(vertebrae.items())

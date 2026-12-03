@@ -54,3 +54,5 @@ python 10-lightcorrect/correct.py \
 ```
 
 `--edits` 中每项是 `[椎体ID, 角点ID, x, y]`，按给定顺序逐次应用。也可以一次只传一个修改，下次把上次输出作为 `--predictions`，继续保留锁定状态。
+
+输出的每个角点都有 `manually_corrected`。医生亲自调整或确认过的点为 `true`，YOLO 首次预测和 LightCorrect 自动移动的点为 `false`。只有人工确认点会锁定并在后续修改中被模型视为参考锚点。旧的 `locked_corners` 索引列表仍可读取，输出也保留它供已有调用方使用。

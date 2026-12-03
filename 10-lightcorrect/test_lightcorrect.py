@@ -27,10 +27,15 @@ def test_sequential_edit_keeps_anchors_and_uses_current_state(setup, tmp_path):
     assert not np.array_equal(first.xy[3], state.xy[3])
 
     saved = tmp_path / "state.json"
-    saved.write_text(json.dumps(prediction_payload({3: first}, image.shape)))
+    payload = prediction_payload({3: first}, image.shape)
+    corners = payload["vertebrae"]["V3"]["corners"]
+    assert corners["top_left"]["manually_corrected"] is True
+    assert corners["bottom_left"]["manually_corrected"] is False
+    saved.write_text(json.dumps(payload))
     loaded = read_predictions(saved, image.shape)[3]
     np.testing.assert_array_equal(loaded.xy, first.xy)
     second = apply_edit(image, loaded, 1, (68, 30), model=model)
+    assert list(second.locked) == [True, True, False, False]
     np.testing.assert_array_equal(second.xy[:2], ((34, 29), (68, 30)))
     assert not np.array_equal(second.xy[3], first.xy[3])
     np.testing.assert_array_equal(state.xy[0], (35, 40))
@@ -78,3 +83,24 @@ def test_rejects_invalid_edit(setup):
     image, state = setup
     with pytest.raises(ValueError, match="inside the image"):
         apply_edit(image, state, 0, (-2, 0), method="manual")
+
+
+def test_reads_per_corner_manual_flags_and_legacy_locks(setup, tmp_path):
+    image, state = setup
+    path = tmp_path / "state.json"
+    payload = prediction_payload({3: state}, image.shape)
+    vertebra = payload["vertebrae"]["V3"]
+    del vertebra["locked_corners"]
+    vertebra["corners"]["top_left"]["manually_corrected"] = True
+    path.write_text(json.dumps(payload))
+    assert read_predictions(path, image.shape)[3].locked.tolist() == [True, False, False, False]
+
+    vertebra["locked_corners"] = [2]
+    path.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="conflicts"):
+        read_predictions(path, image.shape)
+
+    for corner in vertebra["corners"].values():
+        del corner["manually_corrected"]
+    path.write_text(json.dumps(payload))
+    assert read_predictions(path, image.shape)[3].locked.tolist() == [False, False, True, False]
