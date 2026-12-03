@@ -103,3 +103,24 @@ python 10-lightcorrect/correct.py \
 `--edits` 中每项是 `[椎体ID, 角点ID, x, y]`，按给定顺序逐次应用。也可以一次只传一个修改，下次把上次输出作为 `--predictions`，继续保留锁定状态。
 
 输出的每个角点都有 `manually_corrected`。医生亲自调整或确认过的点为 `true`，YOLO 首次预测和 LightCorrect 自动移动的点为 `false`。只有人工确认点会锁定并在后续修改中被模型视为参考锚点。旧的 `locked_corners` 索引列表仍可读取，输出也保留它供已有调用方使用。
+
+## 训练第三个角点推荐器
+
+固定 AP YOLO 和 LightCorrect 权重。对四角可见的每节椎体，枚举六对已确认角点。每个状态用 LightCorrect 模拟两个候选的后续修正，分别把留下的最后一个角的误差作为标签。推荐器输入只使用局部特征、初始四角、确认标记和当前位移。验证集用于选择训练轮次，测试集用于最终比较。
+
+下面的命令复用全量 YOLO 预测和特征缓存。更换 YOLO 或 LightCorrect 权重后，使用新的缓存或重新生成推荐数据，并重新训练推荐器。
+
+```bash
+python 10-lightcorrect/prepare_third_point.py \
+  --predictions 10-lightcorrect/runs/yolo_p3/predictions \
+  --features 10-lightcorrect/runs/yolo_p3/features \
+  --detector-weights 6-train_ap_model/runs/corner/corner_20class_roi_mixed_v1-2/weights/best.pt \
+  --weights 10-lightcorrect/runs/ap_yolo_correct_scratch300/best.pt \
+  --output 10-lightcorrect/runs/third_point_scratch300/dataset
+
+python 10-lightcorrect/train_third_point.py \
+  --dataset 10-lightcorrect/runs/third_point_scratch300/dataset \
+  --output 10-lightcorrect/runs/third_point_scratch300/model
+```
+
+数据目录包含 `train.pt`、`val.pt` 和 `test.pt`，权重目录包含 `best.pt` 和 `report.json`。`third_point.py` 提供加载与推理函数，加载时核对固定 YOLO 和 LightCorrect 的权重指纹。推荐函数接收原始 YOLO 预测与两个已确认坐标，返回建议修改的角点编号。

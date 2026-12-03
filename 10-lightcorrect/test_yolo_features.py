@@ -138,3 +138,32 @@ def test_real_hard_weight_excludes_predictions_near_another_level(setup, tmp_pat
     dataset = FeatureInteractionDataset(cases, features, training=True, hard_weight=2, hard_threshold=.01)
     assert dataset.hard_cases == [{4}]
     assert dataset[0][-1].tolist() == [1., 1., 1., 2., 2., 2.]
+
+
+def test_third_point_actions_keep_unrevealed_labels_out_of_inputs(setup, tmp_path):
+    from prepare_third_point import build_rows
+    from third_point import third_point_input
+
+    context, state, truth = setup
+    model = YoloFeatureCorrect(context.feature.shape[0]).eval()
+    with torch.no_grad():
+        model.refine[-1].bias.fill_(.03)
+    torch.save({"version": 1, "feature": context.feature, "shape": list(context.shape), "imgsz": context.imgsz},
+               tmp_path / "example.pt")
+    changed = truth.copy()
+    changed[2:] += 7
+    first = Example(state, truth, np.ones(4, dtype=bool))
+    second = Example(state, changed, np.ones(4, dtype=bool))
+    data_a = build_rows([Case(tmp_path / "example.jpg", context.shape, {3: first})], tmp_path, model)
+    data_b = build_rows([Case(tmp_path / "example.jpg", context.shape, {3: second})], tmp_path, model)
+    assert data_a["candidates"].tolist() == [[2, 3], [1, 3], [1, 2], [0, 3], [0, 2], [0, 1]]
+    torch.testing.assert_close(data_a["inputs"][0], data_b["inputs"][0], atol=0, rtol=0)
+    assert not torch.equal(data_a["cost_px"][0], data_b["cost_px"][0])
+    anchors = {0: truth[0], 1: truth[1]}
+    _, candidates, current = third_point_input(context, state, anchors, model)
+    np.testing.assert_allclose(current, apply_feature_edits(context, state, anchors, model=model).xy, atol=1e-5)
+    for action, leave in zip(candidates, reversed(candidates)):
+        updated = apply_feature_edits(context, state, {**anchors, int(action): truth[action]}, model=model)
+        expected = np.linalg.norm(updated.xy[leave] - truth[leave])
+        actual = data_a["cost_px"][0, list(candidates).index(action)]
+        assert actual.item() == pytest.approx(expected)
