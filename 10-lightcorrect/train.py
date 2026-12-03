@@ -12,7 +12,6 @@ import torch
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset
 
-from correction_augment import CorrectionNoise
 from data import REPO, read_cases, read_image
 from lightcorrect import LightCorrect, Vertebra, interaction_input
 from yolo_features import YoloFeatureCorrect, feature_input, load_features
@@ -67,7 +66,17 @@ class FeatureInteractionDataset(Dataset):
         self.features = features
         self.training = training
         self.correction_augment = correction_augment if training else 0.0
-        self.noise = CorrectionNoise.fit(cases) if self.correction_augment else None
+        self.noise = None
+        if self.correction_augment:
+            try:
+                from correction_augment import CorrectionNoise
+            except ModuleNotFoundError as error:
+                if error.name != "correction_augment":
+                    raise
+                raise RuntimeError(
+                    "Synthetic correction augmentation requires correction_augment.py next to train.py"
+                ) from error
+            self.noise = CorrectionNoise.fit(cases)
         self.hard_weight = hard_weight if training else 1.
         self.hard_cases = [
             {cls for cls, example in case.examples.items()
