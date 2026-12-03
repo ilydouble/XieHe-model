@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 import cv2
@@ -11,6 +12,7 @@ import torch
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, Dataset
 
+from correction_augment import CorrectionNoise
 from data import REPO, read_cases, read_image
 from lightcorrect import LightCorrect, Vertebra, interaction_input
 from yolo_features import YoloFeatureCorrect, feature_input, load_features
@@ -60,10 +62,12 @@ class InteractionDataset(Dataset):
 class FeatureInteractionDataset(Dataset):
     """Simulate one-, two- and three-anchor edits for every eligible vertebra."""
 
-    def __init__(self, cases, features, training):
+    def __init__(self, cases, features, training, correction_augment=0.0):
         self.cases = cases
         self.features = features
         self.training = training
+        self.correction_augment = correction_augment if training else 0.0
+        self.noise = CorrectionNoise.fit(cases) if self.correction_augment else None
 
     def __len__(self):
         return len(self.cases)
@@ -72,12 +76,17 @@ class FeatureInteractionDataset(Dataset):
         return load_features(self.features / f"{case.image.stem}.pt", case.shape)
 
     def __getitem__(self, index):
-        rng = np.random.default_rng(torch.randint(2**31, ()).item() if self.training else index)
+        seed = torch.randint(2**31, ()).item() if self.training else index
+        rng = np.random.default_rng(seed)
+        noise_rng = np.random.default_rng((seed, 1)) if self.noise is not None else None
         case = self.cases[index]
         context = self.context(case)
         rows = []
         for example in case.examples.values():
             original, truth, visible = example.prediction, example.truth, example.visible
+            if noise_rng is not None and noise_rng.random() < self.correction_augment:
+                kind = "shared" if noise_rng.random() < .5 else "isolated"
+                original = self.noise.apply(example, case.shape, noise_rng, kind=kind)
             candidates = np.flatnonzero(visible)
             errors = np.linalg.norm(truth[candidates] - original.xy[candidates], axis=1)
             order = candidates[np.argsort(-errors, kind="stable")]
@@ -125,6 +134,10 @@ def main():
     parser.add_argument("--data", type=Path, default=REPO / "datasets/pose_corner_data")
     parser.add_argument("--predictions", required=True, type=Path)
     parser.add_argument("--features", type=Path, help="Train the simultaneous-edit head from cached YOLO P3 tensors")
+    parser.add_argument("--init-weights", type=Path, help="Start from an existing LightCorrect checkpoint")
+    parser.add_argument("--lr", type=float, default=3e-4, help="AdamW learning rate (default: 0.0003)")
+    parser.add_argument("--correction-augment", type=float, default=0.0,
+                        help="Fraction of YOLO-feature training vertebrae given synthetic correction errors")
     parser.add_argument("--output", type=Path, default=Path(__file__).parent / "runs/train")
     parser.add_argument("--device", default="cpu", help="PyTorch device, e.g. cuda:0")
     parser.add_argument("--epochs", type=int, default=30)
@@ -139,6 +152,10 @@ def main():
         parser.error("Epochs, batch and limit must be positive")
     if args.workers < 0 or args.loader_timeout < 0:
         parser.error("Workers and loader timeout must be nonnegative")
+    if not math.isfinite(args.lr) or args.lr <= 0:
+        parser.error("Learning rate must be finite and positive")
+    if not 0 <= args.correction_augment <= 1 or (args.correction_augment and args.features is None):
+        parser.error("Correction augmentation must be in [0, 1] and requires --features")
     if any((args.output / filename).exists() for filename in ("metrics.jsonl", "best.pt", "last.pt")):
         parser.error("The output already contains a run; choose a new output directory")
     torch.manual_seed(args.seed)
@@ -158,7 +175,7 @@ def main():
         train_data, val_data = InteractionDataset(train, True), InteractionDataset(val, False)
         model = LightCorrect()
     else:
-        train_data = FeatureInteractionDataset(train, train_features, True)
+        train_data = FeatureInteractionDataset(train, train_features, True, args.correction_augment)
         val_data = FeatureInteractionDataset(val, val_features, False)
         channels = train_data.context(train[0]).feature.shape[0]
         checkpoint_config = {"version": 2, "feature_channels": channels}
@@ -166,13 +183,21 @@ def main():
         collate = collate_interactions
         print(json.dumps({"train_interactions_per_epoch": sum(
             int(example.visible.sum()) - 1 for case in train for example in case.examples.values()
-        )}), flush=True)
+        ), "correction_augment": args.correction_augment}), flush=True)
+        if train_data.noise is not None:
+            print(json.dumps({"shared_noise_donors": len(train_data.noise.shared),
+                              "isolated_noise_donors": len(train_data.noise.isolated)}), flush=True)
+    if args.init_weights is not None:
+        checkpoint = torch.load(args.init_weights, map_location="cpu", weights_only=True)
+        if any(checkpoint.get(key) != value for key, value in checkpoint_config.items()):
+            parser.error("--init-weights does not match the selected model and feature channels")
+        model.load_state_dict(checkpoint["state_dict"])
     loader_options = dict(batch_size=args.batch, num_workers=args.workers, collate_fn=collate,
                           timeout=args.loader_timeout if args.workers else 0)
     train_loader = DataLoader(train_data, shuffle=True, **loader_options)
     val_loader = DataLoader(val_data, **loader_options)
     model.to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     args.output.mkdir(parents=True, exist_ok=True)
     best = float("inf")
     with (args.output / "metrics.jsonl").open("w", encoding="utf-8") as log:
@@ -183,7 +208,8 @@ def main():
             print(json.dumps(metrics), flush=True)
             log.write(json.dumps(metrics) + "\n")
             log.flush()
-            checkpoint = {**checkpoint_config, "state_dict": model.state_dict(), "metrics": metrics}
+            checkpoint = {**checkpoint_config, "state_dict": model.state_dict(), "metrics": metrics,
+                          "correction_augment": args.correction_augment, "lr": args.lr}
             temporary = args.output / "checkpoint.tmp"
             torch.save(checkpoint, temporary)
             temporary.replace(args.output / "last.pt")

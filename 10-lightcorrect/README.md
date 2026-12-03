@@ -37,6 +37,12 @@ python 10-lightcorrect/evaluate.py \
 
 `train.py` 启动后显示训练集、验证集的缓存检查进度，并在每轮开头、首个批次及之后每 25 个批次输出进度。缺少某张片的预测或 P3 缓存时会给出路径，可重新运行 `prepare.py` 补齐。多进程模式等待单批数据超过 120 秒会报错，可用 `--loader-timeout` 调整，或用 `--workers 0` 核对单进程训练是否正常。
 
+### 可选的纠错样本增强
+
+在训练命令中加 `--correction-augment 0.4`，会在每轮随机为 40% 的已匹配椎体生成一种预测错误，等概率模拟整节一起偏移或单角点偏移。位移从训练集真实预测误差较大的部分采样，验证和测试仍使用原始预测。这个选项默认是 0。
+
+用 `--init-weights /path/to/best.pt --lr 1e-4` 可从已有纠错模型开始一次新训练。它加载模型权重并创建新优化器。比较增强是否有用时，两组使用相同初始权重、轮数和数据划分，一组保持 `--correction-augment 0`。
+
 ## 准备首次预测
 
 从仓库根目录执行。已有预测可放在 `predictions/{train,val,test}/`。每张图对应同名 `.json` 或 `_result.json`，支持 API 的 `vertebrae` 对象（含旧版 `tl/tr/br/bl` 坐标）和 Ultralytics 的 `Results.to_json()` 列表。用于训练和评估的 JSON 需要与标签共享同一椎体编号和角点顺序。按纵向顺序重新编号的 API 结果需要先核对编号。

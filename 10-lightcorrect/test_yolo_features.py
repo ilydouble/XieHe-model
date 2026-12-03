@@ -5,6 +5,7 @@ import pytest
 import torch
 from PIL import Image, PngImagePlugin
 
+from correction_augment import CorrectionNoise
 from data import Case, Example, make_vertebra, prediction_payload, read_cases, read_image, read_image_shape
 from train import FeatureInteractionDataset, collate_interactions
 from yolo_features import ImageFeatures, YoloFeatureCorrect, apply_feature_edits, feature_input
@@ -59,6 +60,24 @@ def test_dataset_covers_each_anchor_count_and_masks_supervision(setup, tmp_path)
     assert not (manual & pending).any()
     assert not pending[-1, 2:].any()
     assert collate_interactions([item, item])[0].shape == (8, 16, 8, 8)
+
+
+def test_correction_augmentation_generates_both_error_patterns(setup, tmp_path):
+    context, state, truth = setup
+    example = Example(state, truth, np.ones(4, dtype=bool))
+    noise = CorrectionNoise(np.asarray([[.4, .2]], dtype=np.float32), np.asarray([[0, -.5]], dtype=np.float32))
+    rng = np.random.default_rng(7)
+    shared = noise.apply(example, context.shape, rng, kind="shared")
+    isolated = noise.apply(example, context.shape, rng, kind="isolated")
+    assert ((shared.xy - truth)[:, 0] > 10).all()
+    assert (np.linalg.norm(isolated.xy - truth, axis=1) > 10).sum() == 1
+    assert not shared.locked.any() and not isolated.locked.any()
+    np.testing.assert_array_equal(shared.confidence, state.confidence)
+
+    case = Case(tmp_path / "example.jpg", context.shape, {3: example})
+    fitted = CorrectionNoise.fit([case])
+    assert fitted.shared.shape == fitted.isolated.shape == (1, 2)
+    assert FeatureInteractionDataset([case], tmp_path, training=False, correction_augment=1).noise is None
 
 
 def test_image_header_matches_exif_adjusted_decode(tmp_path):
