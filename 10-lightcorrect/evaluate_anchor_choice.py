@@ -24,7 +24,8 @@ def choice_scores(example, context, model):
     # Scores use precisely the same unconfirmed corners for each method's own no-move baseline.
     scores = {}
     states = {}
-    for count in range(1, min(2, len(visible) - 1) + 1):
+    counts = range(1, len(visible))
+    for count in counts:
         for edited in combinations(visible.tolist(), count):
             pending = np.setdiff1d(visible, edited, assume_unique=True)
             points = {i: example.truth[i] for i in edited}
@@ -35,7 +36,7 @@ def choice_scores(example, context, model):
                                        (errors <= .01 * diagonal).sum(), len(pending)])
 
     results = {}
-    for count in range(1, min(2, len(visible) - 1) + 1):
+    for count in counts:
         options = {key: value for key, value in scores.items() if len(key) == count}
         largest = tuple(sorted(error_order[:count]))
         low_conf = tuple(sorted(confidence_order[:count]))
@@ -57,6 +58,12 @@ def choice_scores(example, context, model):
             methods["largest_error_after_first_oracle"] = options[tuple(sorted((first, second)))]
             methods["best_second_after_largest_first_oracle"] = min(
                 (value for key, value in options.items() if first in key), key=lambda value: value[0]
+            )
+        if count == 3:
+            first_two = set(error_order[:2])
+            methods["best_third_after_largest_two_oracle"] = min(
+                (value for key, value in options.items() if first_two.issubset(key)),
+                key=lambda value: value[0],
             )
         results[count] = (methods, largest == best, not np.isclose(options[largest][0], options[best][0]))
     return results, initial[visible].max() >= .02 * diagonal
@@ -118,11 +125,11 @@ def main():
         if (image + 1) % 50 == 0:
             print(f"{image + 1}/{len(cases)} test images", flush=True)
 
-    summary = {"protocol": "Fixed model. Manual edits simulated with label coordinates. Each pair is applied jointly.",
-               "coverage": coverage, "results": {1: {}, 2: {}}}
+    summary = {"protocol": "Fixed model. Manual edits simulated with label coordinates; all selected anchors are applied jointly.",
+               "coverage": coverage, "results": {}}
     for (count, group), entries in sorted(rows.items()):
         report = summarize(entries)
-        summary["results"][count][group] = report
+        summary["results"].setdefault(count, {})[group] = report
         print(count, group, {name: round(values["mean_unconfirmed_error_px"], 3)
                              for name, values in report["methods"].items()})
     args.output.parent.mkdir(parents=True, exist_ok=True)
