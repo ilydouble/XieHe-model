@@ -53,12 +53,13 @@ def test_dataset_covers_each_anchor_count_and_masks_supervision(setup, tmp_path)
     case = Case(tmp_path / "example.jpg", context.shape, {3: complete, 4: partial})
     dataset = FeatureInteractionDataset([case], tmp_path, training=False)
     item = dataset[0]
-    _, geometry, _, pending, _ = item
+    _, geometry, _, pending, _, weights = item
     manual = geometry[:, 12:16].bool()
     assert manual.sum(dim=1).tolist() == [1, 2, 3, 1]
     assert pending.sum(dim=1).tolist() == [3, 2, 1, 1]
     assert not (manual & pending).any()
     assert not pending[-1, 2:].any()
+    torch.testing.assert_close(weights, torch.ones(4))
     assert collate_interactions([item, item])[0].shape == (8, 16, 8, 8)
 
 
@@ -111,3 +112,29 @@ def test_reports_missing_features_during_dataset_scan(setup, tmp_path, capsys):
     with pytest.raises(FileNotFoundError, match=r"train: missing YOLO P3 feature cache: .*example\.pt"):
         read_cases(tmp_path, tmp_path / "predictions", "train", feature_dir=tmp_path / "features/train", progress=True)
     assert "[train] Loading labels and cached predictions for 1 images" in capsys.readouterr().out
+
+
+def test_real_hard_weight_excludes_predictions_near_another_level(setup, tmp_path):
+    context, _, _ = setup
+    shape = (240, 160)
+    for folder in ("images/train", "labels/train", "predictions/train", "features/train"):
+        (tmp_path / folder).mkdir(parents=True)
+    Image.new("L", shape[::-1]).save(tmp_path / "images/train/example.jpg")
+    (tmp_path / "labels/train/example.txt").write_text(
+        "3 .4 .2 .2 .1 .3 .15 2 .5 .15 2 .5 .25 2 .3 .25 2\n"
+        "4 .4 .6 .2 .1 .3 .55 2 .5 .55 2 .5 .65 2 .3 .65 2\n"
+    )
+    predictions = {
+        3: make_vertebra([[48, 132, .9], [80, 132, .9], [80, 156, .9], [48, 156, .9]]),
+        4: make_vertebra([[48, 118, .9], [80, 132, .9], [80, 156, .9], [48, 156, .9]]),
+    }
+    (tmp_path / "predictions/train/example.json").write_text(json.dumps(prediction_payload(predictions, shape)))
+    features = tmp_path / "features/train"
+    torch.save({"version": 1, "feature": context.feature, "shape": list(shape), "imgsz": context.imgsz},
+               features / "example.pt")
+    cases, _ = read_cases(tmp_path, tmp_path / "predictions", "train", feature_dir=features, check_nearest_level=True)
+    assert cases[0].examples[3].nearest_label_matches is False
+    assert cases[0].examples[4].nearest_label_matches is True
+    dataset = FeatureInteractionDataset(cases, features, training=True, hard_weight=2, hard_threshold=.01)
+    assert dataset.hard_cases == [{4}]
+    assert dataset[0][-1].tolist() == [1., 1., 1., 2., 2., 2.]

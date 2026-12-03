@@ -56,18 +56,26 @@ class InteractionDataset(Dataset):
         target = torch.from_numpy((truth - xy) / side)
         supervise = visible & ~locked
         supervise[edited] = False
-        return crop, geometry, target, torch.from_numpy(supervise), side
+        return crop, geometry, target, torch.from_numpy(supervise), side, torch.tensor(1.)
 
 
 class FeatureInteractionDataset(Dataset):
     """Simulate one-, two- and three-anchor edits for every eligible vertebra."""
 
-    def __init__(self, cases, features, training, correction_augment=0.0):
+    def __init__(self, cases, features, training, correction_augment=0.0, *, hard_weight=1., hard_threshold=.01):
         self.cases = cases
         self.features = features
         self.training = training
         self.correction_augment = correction_augment if training else 0.0
         self.noise = CorrectionNoise.fit(cases) if self.correction_augment else None
+        self.hard_weight = hard_weight if training else 1.
+        self.hard_cases = [
+            {cls for cls, example in case.examples.items()
+             if example.nearest_label_matches
+             and np.linalg.norm((example.truth - example.prediction.xy)[example.visible], axis=1).max()
+             >= hard_threshold * np.hypot(*case.shape)}
+            for case in cases
+        ] if self.hard_weight > 1 else [frozenset()] * len(cases)
 
     def __len__(self):
         return len(self.cases)
@@ -82,11 +90,13 @@ class FeatureInteractionDataset(Dataset):
         case = self.cases[index]
         context = self.context(case)
         rows = []
-        for example in case.examples.values():
+        for cls, example in case.examples.items():
             original, truth, visible = example.prediction, example.truth, example.visible
-            if noise_rng is not None and noise_rng.random() < self.correction_augment:
+            use_synthetic = noise_rng is not None and noise_rng.random() < self.correction_augment
+            if use_synthetic:
                 kind = "shared" if noise_rng.random() < .5 else "isolated"
                 original = self.noise.apply(example, case.shape, noise_rng, kind=kind)
+            weight = self.hard_weight if not use_synthetic and cls in self.hard_cases[index] else 1.
             candidates = np.flatnonzero(visible)
             errors = np.linalg.norm(truth[candidates] - original.xy[candidates], axis=1)
             order = candidates[np.argsort(-errors, kind="stable")]
@@ -98,7 +108,7 @@ class FeatureInteractionDataset(Dataset):
                 crop, geometry, side = feature_input(context, original, truth, manual)
                 target = torch.from_numpy((truth - original.xy) / side)
                 rows.append((crop, geometry, target, torch.from_numpy(visible & ~manual),
-                             torch.tensor(side, dtype=torch.float32)))
+                             torch.tensor(side, dtype=torch.float32), torch.tensor(weight, dtype=torch.float32)))
         return tuple(torch.stack(values) for values in zip(*rows))
 
 
@@ -112,12 +122,15 @@ def run_epoch(model, loader, device, optimizer=None, *, progress_label=None):
     if progress_label:
         print(f"[{progress_label}] Starting {len(loader)} batches", flush=True)
     with torch.set_grad_enabled(optimizer is not None):
-        for step, (crop, geometry, target, visible, side) in enumerate(loader, 1):
+        for step, (crop, geometry, target, visible, side, weights) in enumerate(loader, 1):
             crop, geometry, target, visible = (t.to(device) for t in (crop, geometry, target, visible))
             residual = model(crop, geometry) - target
             if optimizer is not None:
                 optimizer.zero_grad(set_to_none=True)
-                loss = F.smooth_l1_loss(residual[visible], torch.zeros_like(residual[visible]), beta=0.03)
+                remaining = residual[visible]
+                per_corner = F.smooth_l1_loss(remaining, torch.zeros_like(remaining), beta=.03, reduction="none").mean(1)
+                corner_weights = weights.to(device)[:, None].expand_as(visible)[visible]
+                loss = (per_corner * corner_weights).sum() / corner_weights.sum()
                 loss.backward()
                 optimizer.step()
             px = residual.detach().norm(dim=-1) * side.to(device)[:, None]
@@ -138,6 +151,10 @@ def main():
     parser.add_argument("--lr", type=float, default=3e-4, help="AdamW learning rate (default: 0.0003)")
     parser.add_argument("--correction-augment", type=float, default=0.0,
                         help="Fraction of YOLO-feature training vertebrae given synthetic correction errors")
+    parser.add_argument("--real-hard-weight", type=float, default=1.,
+                        help="Loss multiplier for real hard examples with matching nearest vertebra (default: 1)")
+    parser.add_argument("--real-hard-threshold", type=float, default=.01,
+                        help="Minimum initial corner error as a fraction of the image diagonal (default: .01)")
     parser.add_argument("--output", type=Path, default=Path(__file__).parent / "runs/train")
     parser.add_argument("--device", default="cpu", help="PyTorch device, e.g. cuda:0")
     parser.add_argument("--epochs", type=int, default=30)
@@ -156,6 +173,12 @@ def main():
         parser.error("Learning rate must be finite and positive")
     if not 0 <= args.correction_augment <= 1 or (args.correction_augment and args.features is None):
         parser.error("Correction augmentation must be in [0, 1] and requires --features")
+    if not math.isfinite(args.real_hard_weight) or args.real_hard_weight < 1:
+        parser.error("--real-hard-weight must be finite and at least 1")
+    if not 0 < args.real_hard_threshold <= 1:
+        parser.error("--real-hard-threshold must be in (0,1]")
+    if args.real_hard_weight > 1 and args.features is None:
+        parser.error("--real-hard-weight requires --features")
     if any((args.output / filename).exists() for filename in ("metrics.jsonl", "best.pt", "last.pt")):
         parser.error("The output already contains a run; choose a new output directory")
     torch.manual_seed(args.seed)
@@ -165,7 +188,8 @@ def main():
     train_features = args.features / "train" if args.features is not None else None
     val_features = args.features / "val" if args.features is not None else None
     train, train_stats = read_cases(args.data, args.predictions, "train", args.limit,
-                                   feature_dir=train_features, progress=True)
+                                   feature_dir=train_features, progress=True,
+                                   check_nearest_level=args.real_hard_weight > 1)
     val, val_stats = read_cases(args.data, args.predictions, "val", args.limit,
                                feature_dir=val_features, progress=True)
     print(json.dumps({"train": train_stats, "val": val_stats}), flush=True)
@@ -175,7 +199,8 @@ def main():
         train_data, val_data = InteractionDataset(train, True), InteractionDataset(val, False)
         model = LightCorrect()
     else:
-        train_data = FeatureInteractionDataset(train, train_features, True, args.correction_augment)
+        train_data = FeatureInteractionDataset(train, train_features, True, args.correction_augment,
+                                               hard_weight=args.real_hard_weight, hard_threshold=args.real_hard_threshold)
         val_data = FeatureInteractionDataset(val, val_features, False)
         channels = train_data.context(train[0]).feature.shape[0]
         checkpoint_config = {"version": 2, "feature_channels": channels}
@@ -187,6 +212,10 @@ def main():
         if train_data.noise is not None:
             print(json.dumps({"shared_noise_donors": len(train_data.noise.shared),
                               "isolated_noise_donors": len(train_data.noise.isolated)}), flush=True)
+        if args.real_hard_weight > 1:
+            print(json.dumps({"real_hard_vertebrae": sum(map(len, train_data.hard_cases)),
+                              "real_hard_weight": args.real_hard_weight,
+                              "real_hard_threshold": args.real_hard_threshold}), flush=True)
     if args.init_weights is not None:
         checkpoint = torch.load(args.init_weights, map_location="cpu", weights_only=True)
         if any(checkpoint.get(key) != value for key, value in checkpoint_config.items()):
@@ -209,7 +238,8 @@ def main():
             log.write(json.dumps(metrics) + "\n")
             log.flush()
             checkpoint = {**checkpoint_config, "state_dict": model.state_dict(), "metrics": metrics,
-                          "correction_augment": args.correction_augment, "lr": args.lr}
+                          "correction_augment": args.correction_augment, "lr": args.lr,
+                          "real_hard_weight": args.real_hard_weight, "real_hard_threshold": args.real_hard_threshold}
             temporary = args.output / "checkpoint.tmp"
             torch.save(checkpoint, temporary)
             temporary.replace(args.output / "last.pt")

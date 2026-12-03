@@ -43,6 +43,10 @@ python 10-lightcorrect/evaluate.py \
 
 用 `--init-weights /path/to/best.pt --lr 1e-4` 可从已有纠错模型开始一次新训练。它加载模型权重并创建新优化器。比较增强是否有用时，两组使用相同初始权重、轮数和数据划分，一组保持 `--correction-augment 0`。
 
+### 可选的真实难例加权
+
+`--real-hard-weight 2 --real-hard-threshold 0.01` 将符合条件的真实训练样本的角点损失权重设为两倍。条件为至少一个初始角点误差达到图像对角线的 1%，且预测四角中心最接近同编号椎体的标注中心。最近中心只是筛查依据。其余样本仍以权重 1 训练，验证指标保持原来的计算方式。默认权重为 1；使用已有预测和特征缓存即可运行。
+
 ## 准备首次预测
 
 从仓库根目录执行。已有预测可放在 `predictions/{train,val,test}/`。每张图对应同名 `.json` 或 `_result.json`，支持 API 的 `vertebrae` 对象（含旧版 `tl/tr/br/bl` 坐标）和 Ultralytics 的 `Results.to_json()` 列表。用于训练和评估的 JSON 需要与标签共享同一椎体编号和角点顺序。按纵向顺序重新编号的 API 结果需要先核对编号。

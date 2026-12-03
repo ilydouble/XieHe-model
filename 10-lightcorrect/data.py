@@ -22,6 +22,7 @@ class Example:
     prediction: Vertebra
     truth: np.ndarray
     visible: np.ndarray
+    nearest_label_matches: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -120,7 +121,7 @@ def prediction_payload(vertebrae, shape):
     }
 
 
-def read_cases(data, predictions, split, limit=None, *, feature_dir=None, progress=False):
+def read_cases(data, predictions, split, limit=None, *, feature_dir=None, progress=False, check_nearest_level=False):
     pairs = find_pairs(data / "images" / split, data / "labels" / split, limit)
     counts = {"images": len(pairs), "eligible_vertebrae": 0,
               "unmatched_vertebrae": 0, "insufficient_visible_corners": 0}
@@ -135,19 +136,29 @@ def read_cases(data, predictions, split, limit=None, *, feature_dir=None, progre
             raise FileNotFoundError(f"{split}: no cached prediction for {image.name} in {predictions / split}")
         height, width = read_image_shape(image) if feature_dir is not None else read_image(image).shape
         found = read_predictions(prediction, (height, width))
+        labels = {cls: np.asarray(truth.keypoints, dtype=np.float32)
+                  for cls, truth in parse_corner_label(label, width, height).items()}
+        centers = {
+            cls: points[points[:, 2] > 0, :2].mean(axis=0)
+            for cls, points in labels.items() if (points[:, 2] > 0).any()
+        } if check_nearest_level else {}
         examples = {}
-        for cls, truth in parse_corner_label(label, width, height).items():
+        for cls, target in labels.items():
             if cls not in found:
                 counts["unmatched_vertebrae"] += 1
                 continue
-            target = np.array(truth.keypoints, dtype=np.float32)
             visible = target[:, 2] > 0
             if visible.sum() < 2:
                 counts["insufficient_visible_corners"] += 1
                 continue
             if found[cls].locked.any():
                 raise ValueError(f"{prediction}: training and evaluation need the initial prediction")
-            examples[cls] = Example(found[cls], target[:, :2], visible)
+            nearest_matches = None
+            if centers:
+                predicted_center = found[cls].xy[visible].mean(axis=0)
+                nearest = min(centers, key=lambda level: np.linalg.norm(centers[level] - predicted_center))
+                nearest_matches = nearest == cls
+            examples[cls] = Example(found[cls], target[:, :2], visible, nearest_matches)
         if examples:
             if feature_dir is not None:
                 feature_file = feature_dir / f"{image.stem}.pt"
