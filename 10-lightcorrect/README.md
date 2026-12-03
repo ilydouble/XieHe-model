@@ -37,6 +37,10 @@ python 10-lightcorrect/evaluate.py \
 
 `train.py` 启动后显示训练集、验证集的缓存检查进度，并在每轮开头、首个批次及之后每 25 个批次输出进度。缺少某张片的预测或 P3 缓存时会给出路径，可重新运行 `prepare.py` 补齐。多进程模式等待单批数据超过 120 秒会报错，可用 `--loader-timeout` 调整，或用 `--workers 0` 核对单进程训练是否正常。
 
+### 从头训练 100 轮
+
+已有 `runs/yolo_p3` 预测与特征缓存时，运行 `bash 10-lightcorrect/train_from_scratch.sh`。脚本从头初始化纠错头，使用与原基础训练一致的固定学习率 `3e-4` 和随机种子 0，结果保存到 `10-lightcorrect/runs/ap_yolo_correct_scratch100/`。如需排查多进程加载，可设 `LIGHTCORRECT_WORKERS=0`。
+
 ### 可选的纠错样本增强
 
 在训练命令中加 `--correction-augment 0.4`，会在每轮随机为 40% 的已匹配椎体生成一种预测错误，等概率模拟整节一起偏移或单角点偏移。位移从训练集真实预测误差较大的部分采样，验证和测试仍使用原始预测。这个选项默认是 0。
