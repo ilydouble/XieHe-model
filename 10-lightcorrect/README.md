@@ -108,7 +108,15 @@ python 10-lightcorrect/correct.py \
 
 固定 AP YOLO 和 LightCorrect 权重。对四角可见的每节椎体，枚举六对已确认角点。每个状态用 LightCorrect 模拟两个候选的后续修正，分别把留下的最后一个角的误差作为标签。推荐器输入只使用局部特征、初始四角、确认标记和当前位移。验证集用于选择训练轮次，测试集用于最终比较。
 
-下面的命令复用全量 YOLO 预测和特征缓存。更换 YOLO 或 LightCorrect 权重后，使用新的缓存或重新生成推荐数据，并重新训练推荐器。
+服务器上从 Model 目录运行下面的脚本。脚本复用 `10-lightcorrect/runs/yolo_p3` 下的全量预测和特征缓存，使用 300 轮版 LightCorrect，依次生成数据、训练并评估。两步均在 CPU 上执行。
+
+```bash
+bash 10-lightcorrect/run_third_point.sh 60
+```
+
+第一个参数为推荐器训练轮数，默认 60。输出位于 `10-lightcorrect/runs/third_point_scratch300/full`。可用 `LIGHTCORRECT_PYTHON` 配置解释器，`LIGHTCORRECT_THREADS` 配置 CPU 线程数，`LIGHTCORRECT_OUTPUT` 配置另一个输出目录。脚本也支持 `LIGHTCORRECT_DATA`、`LIGHTCORRECT_PREDICTIONS`、`LIGHTCORRECT_FEATURES`、`LIGHTCORRECT_WEIGHTS` 和 `LIGHTCORRECT_DETECTOR_WEIGHTS`。
+
+也可以按下面的命令分两步运行。生成数据后，可直接运行训练命令复用已有数据。更换 YOLO 或 LightCorrect 权重后，需使用相应的 YOLO 缓存，重新生成推荐数据，再训练推荐器。
 
 ```bash
 python 10-lightcorrect/prepare_third_point.py \

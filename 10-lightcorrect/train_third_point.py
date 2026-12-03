@@ -109,11 +109,12 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--threads", type=int, default=4, help="PyTorch CPU threads for training")
     args = parser.parse_args()
-    if args.epochs < 1:
-        parser.error("--epochs must be positive")
+    if args.epochs < 1 or args.threads < 1:
+        parser.error("--epochs and --threads must be positive")
     args.output.mkdir(parents=True, exist_ok=True)
-    torch.set_num_threads(4)
+    torch.set_num_threads(args.threads)
     training = read_split(args.dataset, "train")
     validation = read_split(args.dataset, "val")
     test = read_split(args.dataset, "test")

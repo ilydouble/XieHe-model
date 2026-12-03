@@ -59,9 +59,12 @@ def main():
     parser.add_argument("--weights", type=Path, required=True, help="Frozen LightCorrect checkpoint")
     parser.add_argument("--detector-weights", type=Path, required=True, help="YOLO checkpoint used to produce the supplied cache")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--threads", type=int, default=4, help="PyTorch CPU threads for dataset generation")
     parser.add_argument("--splits", nargs="+", choices=("train", "val", "test"), default=("train", "val", "test"))
     args = parser.parse_args()
-    torch.set_num_threads(4)
+    if args.threads < 1:
+        parser.error("--threads must be positive")
+    torch.set_num_threads(args.threads)
     corrector = load_feature_model(args.weights, "cpu")
     metadata = {"version": FORMAT_VERSION, "corrector_sha256": checkpoint_digest(args.weights),
                 "detector_sha256": checkpoint_digest(args.detector_weights)}
