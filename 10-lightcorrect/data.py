@@ -26,6 +26,7 @@ class Example:
 @dataclass(frozen=True)
 class Case:
     image: Path
+    shape: tuple[int, int]
     examples: dict[int, Example]
 
 
@@ -131,7 +132,7 @@ def read_cases(data, predictions, split, limit=None):
                 raise ValueError(f"{prediction}: training and evaluation need the initial prediction")
             examples[cls] = Example(found[cls], target[:, :2], visible)
         if examples:
-            cases.append(Case(image, examples))
+            cases.append(Case(image, (height, width), examples))
             counts["eligible_vertebrae"] += len(examples)
     if not cases:
         raise ValueError(f"No eligible vertebrae in {split}")

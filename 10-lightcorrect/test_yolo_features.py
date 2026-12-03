@@ -1,0 +1,58 @@
+import numpy as np
+import pytest
+import torch
+
+from data import Case, Example, make_vertebra
+from train import FeatureInteractionDataset, collate_interactions
+from yolo_features import ImageFeatures, YoloFeatureCorrect, apply_feature_edits, feature_input
+
+
+@pytest.fixture
+def setup():
+    context = ImageFeatures(torch.rand(16, 32, 32), (120, 160), 256)
+    state = make_vertebra([[35, 40, .9], [70, 41, .9], [69, 66, .8], [36, 65, .8]])
+    truth = state.xy + np.asarray([[3, -4], [0, 2], [1, 1], [2, -1]], dtype=np.float32)
+    return context, state, truth
+
+
+def test_only_known_coordinates_change_features(setup):
+    context, state, truth = setup
+    anchors = np.array([True, True, False, False])
+    first = feature_input(context, state, truth, anchors)
+    changed = truth.copy()
+    changed[~anchors] += 300
+    second = feature_input(context, state, changed, anchors)
+    torch.testing.assert_close(first[0], second[0], atol=0, rtol=0)
+    torch.testing.assert_close(first[1], second[1], atol=0, rtol=0)
+    assert first[2] == second[2]
+
+
+def test_joint_edits_are_order_independent_and_lock_both_points(setup):
+    context, state, truth = setup
+    model = YoloFeatureCorrect(context.feature.shape[0])
+    with torch.no_grad():
+        model.refine[-1].bias.fill_(0.03)
+    first = apply_feature_edits(context, state, {0: truth[0], 1: truth[1]}, model=model)
+    second = apply_feature_edits(context, state, {1: truth[1], 0: truth[0]}, model=model)
+    np.testing.assert_array_equal(first.xy, second.xy)
+    np.testing.assert_array_equal(first.xy[:2], truth[:2])
+    assert first.locked.tolist() == [True, True, False, False]
+    assert not np.array_equal(first.xy[2:], state.xy[2:])
+
+
+def test_dataset_covers_each_anchor_count_and_masks_supervision(setup, tmp_path):
+    context, state, truth = setup
+    torch.save({"version": 1, "feature": context.feature.half(), "shape": list(context.shape), "imgsz": context.imgsz},
+               tmp_path / "example.pt")
+    complete = Example(state, truth, np.ones(4, dtype=bool))
+    partial = Example(state, truth, np.array([True, True, False, False]))
+    case = Case(tmp_path / "example.jpg", context.shape, {3: complete, 4: partial})
+    dataset = FeatureInteractionDataset([case], tmp_path, training=False)
+    item = dataset[0]
+    _, geometry, _, pending, _ = item
+    manual = geometry[:, 12:16].bool()
+    assert manual.sum(dim=1).tolist() == [1, 2, 3, 1]
+    assert pending.sum(dim=1).tolist() == [3, 2, 1, 1]
+    assert not (manual & pending).any()
+    assert not pending[-1, 2:].any()
+    assert collate_interactions([item, item])[0].shape == (8, 16, 8, 8)

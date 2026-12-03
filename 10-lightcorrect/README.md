@@ -4,6 +4,37 @@
 
 角点顺序为 TL、TR、BR、BL，编号 0–3。所有输入和输出坐标都是原图像素，椎体编号沿用训练集的 V 编号。
 
+## 用全量数据训练 YOLO 特征版
+
+YOLO 首次预测时同时缓存它送入 Pose Head 的 P3 特征。纠错模型从特征图中取预测点和人工确认点附近的区域，结合目前的四角坐标与人工确认标记，预测未确认点的位移。YOLO 在导出和训练过程中保持固定。
+
+全量模式沿用训练、验证和测试原有划分，每轮遍历训练集的全部已匹配椎体。四角都可见时，每节椎体分别产生一次 1 点、2 点和 3 点确认的训练样本。确认点使用标注坐标，只有剩余的可见角点参与损失。部分样本优先选首次预测误差较大的点，其余随机选点。模型在同一次调用中同时接收选定的所有确认点。
+
+```bash
+python -m pip install -r 10-lightcorrect/requirements.txt
+
+python 10-lightcorrect/prepare.py \
+  --weights 6-train_ap_model/runs/corner/corner_20class_roi_mixed_v1-2/weights/best.pt \
+  --output 10-lightcorrect/runs/yolo_p3/predictions \
+  --features 10-lightcorrect/runs/yolo_p3/features \
+  --device 0 --imgsz 800 --batch 4
+
+python 10-lightcorrect/train.py \
+  --predictions 10-lightcorrect/runs/yolo_p3/predictions \
+  --features 10-lightcorrect/runs/yolo_p3/features \
+  --output 10-lightcorrect/runs/ap_yolo_correct \
+  --device cuda:0 --epochs 30 --batch 8 --workers 4
+
+python 10-lightcorrect/evaluate.py \
+  --predictions 10-lightcorrect/runs/yolo_p3/predictions \
+  --features 10-lightcorrect/runs/yolo_p3/features \
+  --weights 10-lightcorrect/runs/ap_yolo_correct/best.pt \
+  --output 10-lightcorrect/runs/ap_yolo_correct/test.json \
+  --device cuda:0
+```
+
+特征按图保存为 FP16 张量。YOLO11l、800 输入时每图约 5 MB，全部约 12 GB。更换 YOLO 权重或输入尺寸时使用新的缓存目录。单图纠错时在下文命令中加 `--features /path/to/image.pt` 并使用 YOLO 特征版权重。同一椎体列出的多个修改会一次应用。评估对照的整体平移使用这些修改的平均位移。
+
 ## 准备首次预测
 
 从仓库根目录执行。已有预测可放在 `predictions/{train,val,test}/`。每张图对应同名 `.json` 或 `_result.json`，支持 API 的 `vertebrae` 对象（含旧版 `tl/tr/br/bl` 坐标）和 Ultralytics 的 `Results.to_json()` 列表。用于训练和评估的 JSON 需要与标签共享同一椎体编号和角点顺序。按纵向顺序重新编号的 API 结果需要先核对编号。

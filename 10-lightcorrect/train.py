@@ -13,6 +13,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from data import REPO, read_cases, read_image
 from lightcorrect import LightCorrect, Vertebra, interaction_input
+from yolo_features import YoloFeatureCorrect, feature_input, load_features
 
 
 class InteractionDataset(Dataset):
@@ -56,6 +57,46 @@ class InteractionDataset(Dataset):
         return crop, geometry, target, torch.from_numpy(supervise), side
 
 
+class FeatureInteractionDataset(Dataset):
+    """Simulate one-, two- and three-anchor edits for every eligible vertebra."""
+
+    def __init__(self, cases, features, training):
+        self.cases = cases
+        self.features = features
+        self.training = training
+
+    def __len__(self):
+        return len(self.cases)
+
+    def context(self, case):
+        return load_features(self.features / f"{case.image.stem}.pt", case.shape)
+
+    def __getitem__(self, index):
+        rng = np.random.default_rng(torch.randint(2**31, ()).item() if self.training else index)
+        case = self.cases[index]
+        context = self.context(case)
+        rows = []
+        for example in case.examples.values():
+            original, truth, visible = example.prediction, example.truth, example.visible
+            candidates = np.flatnonzero(visible)
+            errors = np.linalg.norm(truth[candidates] - original.xy[candidates], axis=1)
+            order = candidates[np.argsort(-errors, kind="stable")]
+            if self.training and rng.random() < .25:
+                order = rng.permutation(order)
+            for count in range(1, len(order)):
+                manual = np.zeros(4, dtype=bool)
+                manual[order[:count]] = True
+                crop, geometry, side = feature_input(context, original, truth, manual)
+                target = torch.from_numpy((truth - original.xy) / side)
+                rows.append((crop, geometry, target, torch.from_numpy(visible & ~manual),
+                             torch.tensor(side, dtype=torch.float32)))
+        return tuple(torch.stack(values) for values in zip(*rows))
+
+
+def collate_interactions(items):
+    return tuple(torch.cat(values, dim=0) for values in zip(*items))
+
+
 def run_epoch(model, loader, device, optimizer=None):
     model.train(optimizer is not None)
     distance_total, point_total = 0.0, 0
@@ -78,6 +119,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=REPO / "datasets/pose_corner_data")
     parser.add_argument("--predictions", required=True, type=Path)
+    parser.add_argument("--features", type=Path, help="Train the simultaneous-edit head from cached YOLO P3 tensors")
     parser.add_argument("--output", type=Path, default=Path(__file__).parent / "runs/train")
     parser.add_argument("--device", default="cpu", help="PyTorch device, e.g. cuda:0")
     parser.add_argument("--epochs", type=int, default=30)
@@ -96,10 +138,25 @@ def main():
     train, train_stats = read_cases(args.data, args.predictions, "train", args.limit)
     val, val_stats = read_cases(args.data, args.predictions, "val", args.limit)
     print(json.dumps({"train": train_stats, "val": val_stats}), flush=True)
-    train_loader = DataLoader(InteractionDataset(train, True), batch_size=args.batch, shuffle=True,
-                              num_workers=args.workers)
-    val_loader = DataLoader(InteractionDataset(val, False), batch_size=args.batch, num_workers=args.workers)
-    model = LightCorrect().to(device)
+    collate = None
+    checkpoint_config = {"version": 1}
+    if args.features is None:
+        train_data, val_data = InteractionDataset(train, True), InteractionDataset(val, False)
+        model = LightCorrect()
+    else:
+        train_data = FeatureInteractionDataset(train, args.features / "train", True)
+        val_data = FeatureInteractionDataset(val, args.features / "val", False)
+        channels = train_data.context(train[0]).feature.shape[0]
+        checkpoint_config = {"version": 2, "feature_channels": channels}
+        model = YoloFeatureCorrect(channels)
+        collate = collate_interactions
+        print(json.dumps({"train_interactions_per_epoch": sum(
+            int(example.visible.sum()) - 1 for case in train for example in case.examples.values()
+        )}), flush=True)
+    train_loader = DataLoader(train_data, batch_size=args.batch, shuffle=True,
+                              num_workers=args.workers, collate_fn=collate)
+    val_loader = DataLoader(val_data, batch_size=args.batch, num_workers=args.workers, collate_fn=collate)
+    model.to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4)
     args.output.mkdir(parents=True, exist_ok=True)
     best = float("inf")
@@ -111,7 +168,7 @@ def main():
             print(json.dumps(metrics), flush=True)
             log.write(json.dumps(metrics) + "\n")
             log.flush()
-            checkpoint = {"version": 1, "state_dict": model.state_dict(), "metrics": metrics}
+            checkpoint = {**checkpoint_config, "state_dict": model.state_dict(), "metrics": metrics}
             temporary = args.output / "checkpoint.tmp"
             torch.save(checkpoint, temporary)
             temporary.replace(args.output / "last.pt")
