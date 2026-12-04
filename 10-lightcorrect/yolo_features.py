@@ -20,7 +20,7 @@ class ImageFeatures:
     imgsz: int
 
 
-def load_features(path, shape=None):
+def load_features(path, shape=None, *, dtype=torch.float32):
     data = torch.load(path, map_location="cpu", weights_only=True)
     feature = data["feature"]
     source_shape = tuple(data["shape"])
@@ -29,7 +29,7 @@ def load_features(path, shape=None):
         raise ValueError(f"{path}: invalid YOLO P3 feature cache")
     if shape is not None and source_shape != tuple(shape):
         raise ValueError(f"{path}: feature cache image dimensions do not match the prediction")
-    return ImageFeatures(feature.float(), source_shape, data["imgsz"])
+    return ImageFeatures(feature.to(dtype=dtype), source_shape, data["imgsz"])
 
 
 def feature_input(context, state, corrected, manual):

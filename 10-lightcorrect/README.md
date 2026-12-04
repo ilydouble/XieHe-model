@@ -179,3 +179,28 @@ python 10-lightcorrect/correct.py --whole-vertebra \
   --edits '[[3,0,451,682],[3,1,506,683],[3,2,507,712],[3,3,450,710]]' \
   --output 10-lightcorrect/runs/cross_vertebra_corrected.json
 ```
+
+## 跨椎体粗移与 P3 重采样
+
+加 `--whole-vertebra --recenter-p3` 启用两阶段纠错。继续使用原始 YOLO 预测和已有的 P3 缓存。旧版整节权重可以沿用原推理和评估命令，新结构需要从头训练纠错头。
+
+每个目标椎体分别预测它应该继承多少人工锚点位移，以及局部位置要调整多少。模型用这两个分量得到粗移中心，在该中心重新采样 P3，再做四角精修。局部特征保留 5×5 空间布局。三个 128 维交互层交换椎体信息。训练包含真实中心位移对传播比例的监督、粗中心损失，以及对原本准确角点被带偏的惩罚。
+
+默认 `--anchor-selection mixed`，70% 的训练样本均匀随机抽确认节，30% 选中心初始误差最大的一节。只要未确认目标的任意可见角初始误差达到图像对角线的 2%，默认就将该目标的损失加权 3 倍，包括疑似落在相邻椎体的预测。用 `--real-hard-weight 1` 可以做等权对照。验证始终固定随机确认节。优化器学习率按余弦曲线从 `--lr` 降到 `1e-5`。
+
+```bash
+python -u 10-lightcorrect/train.py --whole-vertebra --recenter-p3 \
+  --predictions 10-lightcorrect/runs/yolo_p3/predictions \
+  --features 10-lightcorrect/runs/yolo_p3/features \
+  --output 10-lightcorrect/runs/ap_cross_vertebra_recenter \
+  --device cuda:0 --epochs 60 --batch 8 --workers 4 --seed 0
+
+python -u 10-lightcorrect/evaluate.py --whole-vertebra --condition-ablation \
+  --predictions 10-lightcorrect/runs/yolo_p3/predictions \
+  --features 10-lightcorrect/runs/yolo_p3/features \
+  --weights 10-lightcorrect/runs/ap_cross_vertebra_recenter/best.pt \
+  --output 10-lightcorrect/runs/ap_cross_vertebra_recenter/test.json \
+  --device cuda:0 --anchor-draws 5 --seed 0
+```
+
+验证日志记录只改确认节的基线和净收益。评估用同一批确认节比较真实位移和零位移，并报告其他角点恶化至少 5 px 的比例。重采样使用整张 P3，若服务器的多进程共享内存不足，可以用 `--workers 0`。

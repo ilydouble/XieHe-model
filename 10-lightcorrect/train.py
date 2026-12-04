@@ -2,6 +2,7 @@
 """Train LightCorrect on saved YOLO predictions and simulated doctor edits."""
 
 import argparse
+from functools import partial
 import json
 import math
 from pathlib import Path
@@ -15,6 +16,8 @@ from torch.utils.data import DataLoader, Dataset
 from data import REPO, read_cases, read_image
 from lightcorrect import LightCorrect, Vertebra, interaction_input
 from spine_correct import SPINE_VERSION, SpineFeatureCorrect, SpineInteractionDataset, collate_spines, run_spine_epoch
+from spine_recenter import (RECENTER_VERSION, RecenteredSpineCorrect, RecenteredSpineDataset,
+                            collate_recentered, run_recenter_epoch)
 from yolo_features import YoloFeatureCorrect, feature_input, load_features
 
 
@@ -159,16 +162,18 @@ def main():
     parser.add_argument("--features", type=Path, help="Train the simultaneous-edit head from cached YOLO P3 tensors")
     parser.add_argument("--whole-vertebra", action="store_true",
                         help="Confirm all four corners of one vertebra and correct the other levels")
-    parser.add_argument("--anchor-selection", choices=("random", "worst", "all"), default="random",
-                        help="Training anchors for --whole-vertebra: random, largest initial center error, or every eligible level")
+    parser.add_argument("--recenter-p3", action="store_true",
+                        help="Use coarse anchor-conditioned motion and sample P3 again at the new center")
+    parser.add_argument("--anchor-selection", choices=("random", "worst", "all", "mixed"),
+                        help="Training anchor selection; default is mixed for --recenter-p3, otherwise random")
     parser.add_argument("--init-weights", type=Path, help="Start from an existing LightCorrect checkpoint")
     parser.add_argument("--lr", type=float, default=3e-4, help="AdamW learning rate (default: 0.0003)")
     parser.add_argument("--correction-augment", type=float, default=0.0,
                         help="Fraction of YOLO-feature training vertebrae given synthetic correction errors")
-    parser.add_argument("--real-hard-weight", type=float, default=1.,
-                        help="Loss multiplier for real hard examples with matching nearest vertebra (default: 1)")
-    parser.add_argument("--real-hard-threshold", type=float, default=.01,
-                        help="Minimum initial corner error as a fraction of the image diagonal (default: .01)")
+    parser.add_argument("--real-hard-weight", type=float,
+                        help="Loss multiplier for real hard examples; default is 3 for --recenter-p3, otherwise 1")
+    parser.add_argument("--real-hard-threshold", type=float,
+                        help="Minimum initial error over the image diagonal; default .02 for recentering, otherwise .01")
     parser.add_argument("--output", type=Path, default=Path(__file__).parent / "runs/train")
     parser.add_argument("--device", default="cpu", help="PyTorch device, e.g. cuda:0")
     parser.add_argument("--epochs", type=int, default=30)
@@ -179,6 +184,12 @@ def main():
     parser.add_argument("--limit", type=int, help="Use at most this many images per split for a smoke test")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
+    if args.anchor_selection is None:
+        args.anchor_selection = "mixed" if args.recenter_p3 else "random"
+    if args.real_hard_weight is None:
+        args.real_hard_weight = 3. if args.recenter_p3 else 1.
+    if args.real_hard_threshold is None:
+        args.real_hard_threshold = .02 if args.recenter_p3 else .01
     if min(args.epochs, args.batch, args.limit if args.limit is not None else 1) < 1:
         parser.error("Epochs, batch and limit must be positive")
     if args.workers < 0 or args.loader_timeout < 0:
@@ -195,8 +206,14 @@ def main():
         parser.error("--real-hard-weight requires --features")
     if args.whole_vertebra and (args.features is None or args.seed < 0):
         parser.error("--whole-vertebra requires --features and a nonnegative seed")
-    if args.whole_vertebra and (args.correction_augment or args.real_hard_weight != 1):
-        parser.error("Synthetic corner noise and hard-corner weighting apply only to the within-vertebra mode")
+    if args.recenter_p3 and (not args.whole_vertebra or args.lr < 1e-5):
+        parser.error("--recenter-p3 requires --whole-vertebra and a learning rate at least 1e-5")
+    if (args.anchor_selection == "mixed") and not args.recenter_p3:
+        parser.error("Mixed anchor sampling requires --recenter-p3")
+    if args.whole_vertebra and args.correction_augment:
+        parser.error("Synthetic corner noise applies only to the within-vertebra mode")
+    if args.whole_vertebra and not args.recenter_p3 and args.real_hard_weight != 1:
+        parser.error("Whole-vertebra hard-target weighting requires --recenter-p3")
     if not args.whole_vertebra and args.anchor_selection != "random":
         parser.error("--anchor-selection requires --whole-vertebra")
     if any((args.output / filename).exists() for filename in ("metrics.jsonl", "best.pt", "last.pt")):
@@ -209,7 +226,7 @@ def main():
     val_features = args.features / "val" if args.features is not None else None
     train, train_stats = read_cases(args.data, args.predictions, "train", args.limit,
                                    feature_dir=train_features, progress=True,
-                                   check_nearest_level=args.real_hard_weight > 1)
+                                   check_nearest_level=args.real_hard_weight > 1 and not args.recenter_p3)
     val, val_stats = read_cases(args.data, args.predictions, "val", args.limit,
                                feature_dir=val_features, progress=True)
     print(json.dumps({"train": train_stats, "val": val_stats}), flush=True)
@@ -217,14 +234,21 @@ def main():
     epoch_runner = run_epoch
     checkpoint_config = {"version": 1}
     if args.whole_vertebra:
-        train_data = SpineInteractionDataset(train, train_features, training=True, seed=args.seed,
-                                             anchor_selection=args.anchor_selection)
-        val_data = SpineInteractionDataset(val, val_features, training=False, seed=args.seed)
+        dataset = RecenteredSpineDataset if args.recenter_p3 else SpineInteractionDataset
+        train_data = dataset(train, train_features, training=True, seed=args.seed, anchor_selection=args.anchor_selection)
+        val_data = dataset(val, val_features, training=False, seed=args.seed)
         channels = train_data.context(train_data.items[0][0]).feature.shape[0]
-        checkpoint_config = {"version": SPINE_VERSION, "feature_channels": channels}
-        model = SpineFeatureCorrect(channels)
-        collate = collate_spines
-        epoch_runner = run_spine_epoch
+        if args.recenter_p3:
+            checkpoint_config = {"version": RECENTER_VERSION, "feature_channels": channels}
+            model = RecenteredSpineCorrect(channels)
+            collate = collate_recentered
+            epoch_runner = partial(run_recenter_epoch, hard_weight=args.real_hard_weight,
+                                   hard_threshold=args.real_hard_threshold)
+        else:
+            checkpoint_config = {"version": SPINE_VERSION, "feature_channels": channels}
+            model = SpineFeatureCorrect(channels)
+            collate = collate_spines
+            epoch_runner = run_spine_epoch
         print(json.dumps({"anchor_selection": args.anchor_selection, "train_anchor_images": train_data.image_count,
                           "train_interactions_per_epoch": len(train_data), "val_anchor_images": len(val_data),
                           "confirmed_vertebrae_per_interaction": 1}), flush=True)
@@ -256,17 +280,27 @@ def main():
         model.load_state_dict(checkpoint["state_dict"])
     loader_options = dict(batch_size=args.batch, num_workers=args.workers, collate_fn=collate,
                           timeout=args.loader_timeout if args.workers else 0)
+    if args.recenter_p3 and args.workers:
+        loader_options["prefetch_factor"] = 1
     train_loader = DataLoader(train_data, shuffle=True, **loader_options)
     val_loader = DataLoader(val_data, **loader_options)
     model.to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    scheduler = (torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs - 1), eta_min=1e-5)
+                 if args.recenter_p3 else None)
     args.output.mkdir(parents=True, exist_ok=True)
     best = float("inf")
     with (args.output / "metrics.jsonl").open("w", encoding="utf-8") as log:
         for epoch in range(1, args.epochs + 1):
             training = epoch_runner(model, train_loader, device, optimizer, progress_label=f"train {epoch}/{args.epochs}")
             validation = epoch_runner(model, val_loader, device, progress_label=f"val {epoch}/{args.epochs}")
+            if args.recenter_p3:
+                training, _ = training
+                validation, manual = validation
             metrics = {"epoch": epoch, "train_mean_error_px": training, "val_mean_error_px": validation}
+            if args.recenter_p3:
+                metrics.update({"learning_rate": optimizer.param_groups[0]["lr"], "val_manual_only_px": manual,
+                                "val_gain_px": manual - validation})
             print(json.dumps(metrics), flush=True)
             log.write(json.dumps(metrics) + "\n")
             log.flush()
@@ -284,6 +318,8 @@ def main():
                 best = validation
                 torch.save(checkpoint, temporary)
                 temporary.replace(args.output / "best.pt")
+            if scheduler is not None and epoch < args.epochs:
+                scheduler.step()
 
 
 if __name__ == "__main__":

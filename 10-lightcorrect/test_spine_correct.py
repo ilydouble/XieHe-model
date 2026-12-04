@@ -98,3 +98,65 @@ def test_training_anchor_strategies_use_only_eligible_levels(spine, tmp_path):
     assert all(len(dataset) == 1 for dataset in validation)
     for sample in validation[1:]:
         torch.testing.assert_close(validation[0][0][3], sample[0][3])
+
+
+def test_recentered_sampler_follows_the_coarse_center(spine, monkeypatch):
+    from spine_recenter import RecenteredSpineCorrect, recenter_input
+
+    context, initial = spine
+    ramp = torch.arange(context.feature.shape[-1], dtype=torch.float32)
+    context = ImageFeatures(context.feature * ramp, context.shape, context.imgsz)
+    model = RecenteredSpineCorrect(context.feature.shape[0]).eval()
+    with torch.no_grad():
+        model.anchor_transfer[-1].bias.zero_()  # Each level inherits half the supplied shift.
+    target = initial[3].xy + np.array([4, 12], dtype=np.float32)
+    _, data = recenter_input(context, initial, 3, target)
+    data["present"] = torch.ones(2, dtype=torch.bool)
+    batch = {key: value[None] for key, value in data.items()}
+    locations = []
+    real_sample = model.sample_rois
+
+    def record(feature, centers, sides, transform):
+        locations.append(centers.detach().clone())
+        return real_sample(feature, centers, sides, transform)
+
+    monkeypatch.setattr(model, "sample_rois", record)
+    result = model(batch)
+    assert len(locations) == 2
+    expected = batch["anchor_shift"][0] / 2
+    torch.testing.assert_close(locations[1][0, 1] - locations[0][0, 1], expected)
+    torch.testing.assert_close(result.corners[0, 1] - batch["initial"][0, 1], expected.expand(4, 2))
+    sampling_positions = locations[0].requires_grad_()
+    projected = model.project(batch["feature"].float())
+    model.sample_rois(projected, sampling_positions, batch["sides"], batch["transform"]).sum().backward()
+    assert torch.count_nonzero(sampling_positions.grad) > 0
+    np.testing.assert_array_equal(apply_vertebra_edit(context, initial, 3, target, model)[3].xy, target)
+
+
+def test_mixed_anchor_selection_switches_between_hard_and_uniform(spine, tmp_path, monkeypatch):
+    context, states = spine
+    visible = np.ones(4, dtype=bool)
+    case = Case(tmp_path / "sample.png", context.shape, {
+        3: Example(states[3], states[3].xy, visible),
+        4: Example(states[4], states[4].xy + [0, 20], visible),
+    })
+    dataset = SpineInteractionDataset([case], tmp_path, training=True, seed=0, anchor_selection="mixed")
+    draws = iter((.25, .35))
+    monkeypatch.setattr(torch, "rand", lambda *_: torch.tensor(next(draws)))
+    monkeypatch.setattr(torch, "randint", lambda *_: torch.tensor(0))
+    assert dataset.case_and_anchor(0)[1] == 4
+    assert dataset.case_and_anchor(0)[1] == 3
+
+
+def test_recentered_loss_emphasizes_severe_unconfirmed_targets():
+    from spine_recenter import Recentered, recenter_loss
+
+    initial = torch.zeros((1, 2, 4, 2))
+    truth = initial.clone()
+    truth[0, 0, :, 0] = .10
+    truth[0, 1, :, 0] = .01
+    result = Recentered(initial, initial.mean(-2), torch.zeros(1, 2))
+    batch = {"initial": initial, "truth": truth,
+             "visible": torch.ones((1, 2, 4), dtype=torch.bool),
+             "anchor_shift": torch.zeros((1, 2))}
+    assert recenter_loss(result, batch, 3., .02) > recenter_loss(result, batch, 1., .02)

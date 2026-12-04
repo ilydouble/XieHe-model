@@ -13,8 +13,7 @@ from yolo_features import feature_input, load_features
 SPINE_VERSION = 3
 
 
-def spine_input(context, predictions, level, confirmed):
-    """Encode the original detections and one complete, manually supplied vertebra."""
+def validated_anchor(context, predictions, level, confirmed):
     if level not in predictions:
         raise ValueError(f"No initial detection for vertebra ID {level}")
     if any(state.locked.any() for state in predictions.values()):
@@ -24,6 +23,12 @@ def spine_input(context, predictions, level, confirmed):
     if (confirmed.shape != (4, 2) or not np.isfinite(confirmed).all()
             or (confirmed < 0).any() or (confirmed > bound).any()):
         raise ValueError("A confirmed vertebra needs four finite (x, y) coordinates inside the image")
+    return confirmed
+
+
+def spine_input(context, predictions, level, confirmed):
+    """Encode the original detections and one complete, manually supplied vertebra."""
+    confirmed = validated_anchor(context, predictions, level, confirmed)
     levels = sorted(predictions)
     diagonal = float(np.hypot(*context.shape))
     rows = []
@@ -61,21 +66,29 @@ class SpineFeatureCorrect(nn.Module):
 
 
 def load_spine_model(weights, device):
+    from spine_recenter import RECENTER_VERSION, RecenteredSpineCorrect
+
     checkpoint = torch.load(weights, map_location="cpu", weights_only=True)
-    if checkpoint.get("version") != SPINE_VERSION:
+    models = {SPINE_VERSION: SpineFeatureCorrect, RECENTER_VERSION: RecenteredSpineCorrect}
+    builder = models.get(checkpoint.get("version"))
+    if builder is None:
         raise ValueError("Expected a cross-vertebra LightCorrect checkpoint trained with --whole-vertebra")
-    model = SpineFeatureCorrect(checkpoint["feature_channels"])
+    model = builder(checkpoint["feature_channels"])
     model.load_state_dict(checkpoint["state_dict"])
     return model.to(device).eval()
 
 
 @torch.inference_mode()
 def apply_vertebra_edit(context, predictions, level, confirmed, model):
-    levels, (crop, geometry, side) = spine_input(context, predictions, level, confirmed)
-    present = torch.ones((1, len(levels)), dtype=torch.bool)
-    device = next(model.parameters()).device
-    offset = model(crop[None].to(device), geometry[None].to(device), present.to(device))[0].cpu()
-    delta = (offset * side[:, None, None]).numpy()
+    predict_offsets = getattr(model, "predict_offsets", None)
+    if predict_offsets is None:
+        levels, (crop, geometry, side) = spine_input(context, predictions, level, confirmed)
+        present = torch.ones((1, len(levels)), dtype=torch.bool)
+        device = next(model.parameters()).device
+        offset = model(crop[None].to(device), geometry[None].to(device), present.to(device))[0].cpu()
+        delta = (offset * side[:, None, None]).numpy()
+    else:
+        levels, delta = predict_offsets(context, predictions, level, confirmed)
     bound = np.asarray(context.shape[::-1], dtype=np.float32)
     corrected = {}
     for name, move in zip(levels, delta):
@@ -109,7 +122,7 @@ class SpineInteractionDataset(Dataset):
         if not eligible:
             raise ValueError("No images contain a fully visible confirmed vertebra and another supervised vertebra")
         self.image_count = len(eligible)
-        if not training or anchor_selection == "random":
+        if not training or anchor_selection in ("random", "mixed"):
             self.items = eligible
         elif anchor_selection == "worst":
             self.items = [(case, [max(anchors, key=lambda level: center_error(case.examples[level]))])
@@ -121,6 +134,7 @@ class SpineInteractionDataset(Dataset):
         self.features = features
         self.training = training
         self.seed = seed
+        self.anchor_selection = anchor_selection
 
     def context(self, case):
         return load_features(self.features / f"{case.image.stem}.pt", case.shape)
@@ -128,12 +142,18 @@ class SpineInteractionDataset(Dataset):
     def __len__(self):
         return len(self.items)
 
-    def __getitem__(self, index):
+    def case_and_anchor(self, index):
         case, available = self.items[index]
         if self.training:
+            if self.anchor_selection == "mixed" and torch.rand(()).item() < .30:
+                return case, max(available, key=lambda level: center_error(case.examples[level]))
             anchor = available[torch.randint(len(available), ()).item()]
         else:
             anchor = int(np.random.default_rng((self.seed, index)).choice(available))
+        return case, anchor
+
+    def __getitem__(self, index):
+        case, anchor = self.case_and_anchor(index)
         context = self.context(case)
         detections = initial_predictions(case)
         levels, (crop, geometry, side) = spine_input(context, detections, anchor, case.examples[anchor].truth)

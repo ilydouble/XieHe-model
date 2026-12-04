@@ -69,9 +69,12 @@ def evaluate(cases, model, clicks, minimum_initial_error, feature_dir=None):
     return report
 
 
-def evaluate_spine(cases, model, feature_dir, draws, seed, minimum_initial_error):
+def evaluate_spine(cases, model, feature_dir, draws, seed, minimum_initial_error, *, condition_ablation=False):
     rows = defaultdict(list)
     interactions = 0
+    methods = ["manual_only", "translate_by_anchor", "learned"]
+    if condition_ablation:
+        methods.append("zero_edit")
     for i, case in enumerate(cases):
         diagonal = np.hypot(*case.shape)
         errors = {level: np.linalg.norm(e.prediction.xy[e.visible] - e.truth[e.visible], axis=1)
@@ -91,6 +94,7 @@ def evaluate_spine(cases, model, feature_dir, draws, seed, minimum_initial_error
             confirmed = case.examples[anchor].truth
             shift = (confirmed - predictions[anchor].xy).mean(axis=0)
             updated = apply_vertebra_edit(context, predictions, anchor, confirmed, model)
+            zero = apply_vertebra_edit(context, predictions, anchor, predictions[anchor].xy, model) if condition_ablation else None
             interactions += 1
             for j, level in enumerate(levels):
                 if level == anchor:
@@ -99,9 +103,14 @@ def evaluate_spine(cases, model, feature_dir, draws, seed, minimum_initial_error
                 visible = example.visible
                 shifted = np.clip(predictions[level].xy[visible] + shift, 0, bound)
                 target = example.truth[visible]
-                values = np.stack((errors[level], np.linalg.norm(shifted - target, axis=1),
-                                   np.linalg.norm(updated[level].xy[visible] - target, axis=1)), axis=1)
-                entry = (values, diagonal)
+                after = updated[level].xy[visible]
+                values = [errors[level], np.linalg.norm(shifted - target, axis=1), np.linalg.norm(after - target, axis=1)]
+                change = None
+                if zero is not None:
+                    without_edit = zero[level].xy[visible]
+                    values.append(np.linalg.norm(without_edit - target, axis=1))
+                    change = np.linalg.norm(after - without_edit, axis=1)
+                entry = (np.stack(values, axis=1), diagonal, change)
                 rows["all_unconfirmed"].append(entry)
                 rows["adjacent" if abs(j - position) == 1 else "distant"].append(entry)
                 if errors[level].max() >= .02 * diagonal:
@@ -110,16 +119,20 @@ def evaluate_spine(cases, model, feature_dir, draws, seed, minimum_initial_error
         raise ValueError("No eligible images with a fully visible anchor and another matched vertebra")
     groups = {}
     for group, entries in rows.items():
-        distances = np.concatenate([values for values, _ in entries])
-        scales = np.concatenate([np.full(len(values), diagonal) for values, diagonal in entries])
+        distances = np.concatenate([values for values, _, _ in entries])
+        scales = np.concatenate([np.full(len(values), diagonal) for values, diagonal, _ in entries])
         groups[group] = {"vertebrae_scored": len(entries), "corners_scored": len(distances), "methods": {}}
-        for method, px in zip(("manual_only", "translate_by_anchor", "learned"), distances.T):
+        for method, px in zip(methods, distances.T):
             groups[group]["methods"][method] = {
                 "mean_error_px": float(px.mean()),
                 "mean_error_pct_diagonal": float((px / scales).mean() * 100),
                 "pck_at_1pct": float((px <= .01 * scales).mean() * 100),
                 "worsened_pct_vs_manual_only": float((px > distances[:, 0] + 1e-4).mean() * 100),
+                "worsened_ge_5px_pct": float((px - distances[:, 0] >= 5).mean() * 100),
             }
+        if condition_ablation:
+            groups[group]["condition_gain_px"] = float((distances[:, 3] - distances[:, 2]).mean())
+            groups[group]["condition_shift_px"] = float(np.concatenate([change for _, _, change in entries]).mean())
     return {"anchor_evaluations": interactions, "unconfirmed_vertebra_metrics": groups}
 
 
@@ -130,6 +143,8 @@ def main():
     parser.add_argument("--features", type=Path, help="Evaluate a YOLO-feature checkpoint using joint edits")
     parser.add_argument("--whole-vertebra", action="store_true", help="Score other levels after confirming one vertebra")
     parser.add_argument("--anchor-draws", type=int, default=1, help="Random whole-vertebra trials per image")
+    parser.add_argument("--condition-ablation", action="store_true",
+                        help="Compare against the same whole-vertebra anchor at its original YOLO coordinates")
     parser.add_argument("--seed", type=int, default=0, help="Seed for whole-vertebra anchor sampling")
     parser.add_argument("--weights", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -144,6 +159,8 @@ def main():
         parser.error("Initial error must be in [0,1] and limit must be positive")
     if args.whole_vertebra and (args.features is None or args.anchor_draws < 1 or args.seed < 0):
         parser.error("--whole-vertebra requires --features, a positive anchor draw count and a nonnegative seed")
+    if args.condition_ablation and not args.whole_vertebra:
+        parser.error("--condition-ablation requires --whole-vertebra")
     feature_dir = args.features / args.split if args.features is not None else None
     loader = load_spine_model if args.whole_vertebra else (load_feature_model if feature_dir is not None else load_model)
     model = loader(args.weights, args.device)
@@ -151,7 +168,8 @@ def main():
     report = {"split": args.split, "min_initial_error": args.min_initial_error, "coverage": counts}
     if args.whole_vertebra:
         report.update({"edit_protocol": "random_whole_vertebra", "anchor_draws": args.anchor_draws, "seed": args.seed})
-        report.update(evaluate_spine(cases, model, feature_dir, args.anchor_draws, args.seed, args.min_initial_error))
+        report.update(evaluate_spine(cases, model, feature_dir, args.anchor_draws, args.seed, args.min_initial_error,
+                                     condition_ablation=args.condition_ablation))
     else:
         report.update({
             "edit_protocol": "simultaneous" if feature_dir is not None else "sequential",
