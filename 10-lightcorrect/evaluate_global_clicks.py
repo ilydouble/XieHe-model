@@ -122,10 +122,12 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--random-draws", type=int, default=16)
     parser.add_argument("--step-fraction", type=float, default=.002)
+    parser.add_argument("--yolo-gradient-scores", type=Path, help="Cached YOLO Pose Jacobians for the same predictions")
     args = parser.parse_args()
     if args.random_draws < 1 or not 0 < args.step_fraction < .1:
         parser.error("Use a positive draw count and a step fraction between 0 and 0.1")
     torch.set_num_threads(4)
+    pose_scores = json.loads(args.yolo_gradient_scores.read_text()) if args.yolo_gradient_scores is not None else None
     rng = np.random.default_rng(20261204)
     model = load_feature_model(args.weights, "cpu")
     feature_dir = args.cache / "features/test"
@@ -153,6 +155,14 @@ def main():
             "largest_error_oracle": [np.argsort(-oracle, kind="stable")],
             "uniform_random": [rng.permutation(len(keys)) for _ in range(args.random_draws)],
         }
+        if pose_scores is not None:
+            image_scores = pose_scores["scores"][case.image.stem]
+            for metric in ("raw", "feature_std_weighted"):
+                values = np.array([
+                    image_scores[str(level)][metric][corner] if str(level) in image_scores else -np.inf
+                    for level, corner in keys
+                ])
+                rankings[f"yolo_pose_gradient_{metric}"] = [np.argsort(-values, kind="stable")]
         replay_cache = {}
         for budget in (1, 2, 3):
             for name, orders in rankings.items():
@@ -169,6 +179,12 @@ def main():
         "coverage": coverage, "random_draws_per_image": args.random_draws,
         "anchor_probe_fraction_of_image_diagonal": args.step_fraction, "results": {},
     }
+    if pose_scores is not None:
+        report["yolo_pose_gradients"] = {
+            "weights_sha256": pose_scores["weights_sha256"],
+            "scored_vertebrae": sum(map(len, pose_scores["scores"].values())),
+            "unmatched_vertebrae": sum(map(len, pose_scores["unmatched"].values())),
+        }
     for budget in (1, 2, 3):
         reference = np.asarray(all_results[budget, "uniform_random"])
         results = report["results"].setdefault(budget, {})
