@@ -80,3 +80,32 @@ def test_anchor_transfer_targets_never_copy_an_opposite_shift():
     actual = anchor_transfer_loss(result, batch, torch.ones((1, 2), dtype=torch.bool), torch.ones_like(logits))
     expected = torch.nn.functional.binary_cross_entropy_with_logits(logits, torch.tensor([[.5, 0.]]))
     torch.testing.assert_close(actual, expected)
+
+
+def test_neighbor_vectors_use_manual_anchor_and_insert_t13_between_t12_and_l1():
+    from refiner import neighbor_vector_residual
+
+    initial = torch.zeros(1, 20, 4, 2)
+    initial[0, 12, :, 1] = .20
+    truth = initial.clone()
+    truth[0, 19, :, 1] = .40
+    truth[0, 13, :, 1] = .64
+    predicted = truth.clone()
+    predicted[0, 12, :, 1] = .90  # Ignored because the doctor supplied the V12 center.
+    predicted[0, 19, :, 1] = .43
+    geometry = torch.zeros(1, 20, 21)
+    geometry[0, 12, 12] = 1
+    geometry[0, 12, 13:] = torch.tensor([0., .05] * 4)
+    visible = torch.zeros(1, 20, 4, dtype=torch.bool)
+    visible[0, (13, 19)] = True
+    batch = {"initial": initial, "truth": truth, "geometry": geometry, "visible": visible}
+    residual, pairs = neighbor_vector_residual(predicted, batch)
+    assert pairs.nonzero().tolist() == [[0, 18], [0, 19]]
+    torch.testing.assert_close(residual[pairs], torch.tensor([[0., .03], [0., -.03]]))
+    visible[0, 19, 1:] = False
+    _, pairs = neighbor_vector_residual(predicted, batch)
+    assert not pairs.any()
+    visible[0, 19] = False
+    residual, pairs = neighbor_vector_residual(predicted, batch)
+    assert pairs.nonzero().tolist() == [[0, 12]]
+    torch.testing.assert_close(residual[pairs], torch.zeros(1, 2))

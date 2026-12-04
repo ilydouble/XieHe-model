@@ -11,10 +11,10 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from refine_data import REPO, RefinementDataset
-from refiner import SpineRefiner, anchor_transfer_loss
+from refiner import SpineRefiner, anchor_transfer_loss, neighbor_vector_residual
 
 
-def loss_for_batch(result, batch, grid, hard_weight):
+def loss_for_batch(result, batch, grid, hard_weight, neighbor_weight=0.):
     visible = batch["visible"]
     truth = batch["truth"]
     initial_error = (batch["initial"] - truth).norm(dim=-1).masked_fill(~visible, 0)
@@ -49,14 +49,21 @@ def loss_for_batch(result, batch, grid, hard_weight):
             allowance = (.0005 * diagonal[..., None]).expand_as(initial_error)[accurate]
             added_error = (after - initial_error[accurate] - allowance).clamp_min(0)
             total = total + .25 * (100 * added_error).mean()
+    if neighbor_weight:
+        vector, eligible_pairs = neighbor_vector_residual(result.corners, batch)
+        if eligible_pairs.any():
+            residual = 100 * vector[eligible_pairs]
+            total = total + neighbor_weight * F.smooth_l1_loss(residual, torch.zeros_like(residual))
     return total
 
 
-def run_epoch(model, loader, device, optimizer, hard_weight, name):
+def run_epoch(model, loader, device, optimizer, hard_weight, name, neighbor_weight):
     model.train(optimizer is not None)
     verify_condition = optimizer is None and model.anchor_transfer is not None
     sums = torch.zeros(4)
     points = 0
+    pair_sums = torch.zeros(2)
+    pair_count = 0
     with torch.set_grad_enabled(optimizer is not None):
         for step, batch in enumerate(loader, 1):
             pyramid = tuple(t.to(device) for t in batch.pop("pyramid"))
@@ -64,7 +71,7 @@ def run_epoch(model, loader, device, optimizer, hard_weight, name):
             result = model(pyramid, *(batch[k] for k in ("initial", "geometry", "present", "padding")))
             if optimizer is not None:
                 optimizer.zero_grad(set_to_none=True)
-                loss_for_batch(result, batch, model.grid, hard_weight).backward()
+                loss_for_batch(result, batch, model.grid, hard_weight, neighbor_weight).backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
                 optimizer.step()
             with torch.no_grad():
@@ -74,6 +81,13 @@ def run_epoch(model, loader, device, optimizer, hard_weight, name):
                 model_px = (predicted - batch["truth"]).norm(dim=-1) * batch["scale"][:, None, None]
                 original_px = (batch["initial"] - batch["truth"]).norm(dim=-1) * batch["scale"][:, None, None]
                 sums[:2] += torch.stack((model_px[visible].sum(), original_px[visible].sum())).cpu()
+                if optimizer is None:
+                    vector, pairs = neighbor_vector_residual(predicted, batch)
+                    baseline_vector, _ = neighbor_vector_residual(batch["initial"], batch)
+                    predicted_px = vector.norm(dim=-1) * batch["scale"][:, None]
+                    baseline_px = baseline_vector.norm(dim=-1) * batch["scale"][:, None]
+                    pair_sums += torch.stack((predicted_px[pairs].sum(), baseline_px[pairs].sum())).cpu()
+                    pair_count += int(pairs.sum())
                 if verify_condition:
                     zero_input = batch["geometry"].clone()
                     zero_input[..., 13:] = 0
@@ -86,7 +100,8 @@ def run_epoch(model, loader, device, optimizer, hard_weight, name):
             if step == 1 or step % 25 == 0 or step == len(loader):
                 print(f"[{name}] {step}/{len(loader)} batches, model {sums[0] / points:.3f} px, "
                       f"manual only {sums[1] / points:.3f} px", flush=True)
-    return (sums / points).tolist()
+    pair_metrics = (pair_sums / pair_count).tolist() if pair_count else [None, None]
+    return [*(sums / points).tolist(), *pair_metrics, pair_count]
 
 
 def main():
@@ -103,6 +118,8 @@ def main():
     parser.add_argument("--hard-weight", type=float, default=3.)
     parser.add_argument("--anchor-constraints", action="store_true",
                         help="Use supervised, bounded anchor displacement transfer and protect initially accurate corners")
+    parser.add_argument("--neighbor-weight", type=float, default=0.,
+                        help="Weight of the supervised anatomical neighbor-center vector loss")
     parser.add_argument("--width", type=int, default=128)
     parser.add_argument("--layers", type=int, default=3)
     parser.add_argument("--grid-size", type=int, default=40)
@@ -112,8 +129,9 @@ def main():
     if (min(args.epochs, args.batch, args.width, args.layers, args.grid_size, args.limit or 1) < 1
             or args.limit == 0 or args.width % 8 or min(args.workers, args.seed) < 0
             or not math.isfinite(args.lr) or args.lr <= 0
-            or not math.isfinite(args.hard_weight) or args.hard_weight < 1):
-        parser.error("Use positive settings, a width divisible by 8, and hard weight at least 1")
+            or not math.isfinite(args.hard_weight) or args.hard_weight < 1
+            or not math.isfinite(args.neighbor_weight) or args.neighbor_weight < 0):
+        parser.error("Use positive settings, a width divisible by 8, hard weight at least 1, and nonnegative neighbor weight")
     if any((args.output / filename).exists() for filename in ("metrics.jsonl", "best.pt", "last.pt")):
         parser.error("Choose a fresh output directory for this run")
     torch.manual_seed(args.seed)
@@ -136,10 +154,15 @@ def main():
     best = float("inf")
     with (args.output / "metrics.jsonl").open("w", encoding="utf-8") as log:
         for epoch in range(1, args.epochs + 1):
-            train_error, *_ = run_epoch(model, train_loader, device, optimizer, args.hard_weight, f"train {epoch}")
-            val_error, baseline, zero, condition_shift = run_epoch(model, val_loader, device, None, 1., f"val {epoch}")
+            train_error, *_ = run_epoch(model, train_loader, device, optimizer, args.hard_weight,
+                                        f"train {epoch}", args.neighbor_weight)
+            val_error, baseline, zero, condition_shift, neighbor_error, neighbor_baseline, pairs = run_epoch(
+                model, val_loader, device, None, 1., f"val {epoch}", args.neighbor_weight
+            )
             stats = {"epoch": epoch, "train_mean_error_px": train_error, "val_mean_error_px": val_error,
-                     "val_manual_only_px": baseline, "val_gain_px": baseline - val_error}
+                     "val_manual_only_px": baseline, "val_gain_px": baseline - val_error,
+                     "val_neighbor_vector_error_px": neighbor_error,
+                     "val_neighbor_manual_only_px": neighbor_baseline, "val_neighbor_pairs": pairs}
             if args.anchor_constraints:
                 stats.update({"val_zero_edit_px": zero, "val_condition_gain_px": zero - val_error,
                               "val_condition_shift_px": condition_shift})
@@ -149,6 +172,7 @@ def main():
             checkpoint = {"version": 2 if args.anchor_constraints else 1,
                           "architecture": "spine_refine", "state_dict": model.state_dict(),
                           "config": config, "metrics": stats, "hard_weight": args.hard_weight, "seed": args.seed,
+                          "neighbor_weight": args.neighbor_weight,
                           "detector_sha256": train.detector}
             temporary = args.output / "checkpoint.tmp"
             torch.save(checkpoint, temporary)

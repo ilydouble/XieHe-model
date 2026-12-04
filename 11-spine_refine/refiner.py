@@ -99,6 +99,24 @@ def anchor_transfer_loss(result, batch, complete, weight):
     return (loss * weight[eligible]).sum() / weight[eligible].sum()
 
 
+def neighbor_vector_residual(corners, batch):
+    """Compare neighboring center vectors to the current image's annotated vectors."""
+    geometry = batch["geometry"]
+    anchor = geometry[..., 12].bool()
+    center_shift = geometry[..., 13:].reshape_as(corners).mean(dim=-2)
+    confirmed = batch["initial"].mean(dim=-2) + center_shift
+    predicted = torch.where(anchor[..., None], confirmed, corners.mean(dim=-2))
+    truth = torch.where(anchor[..., None], confirmed, batch["truth"].mean(dim=-2))
+    complete = anchor | batch["visible"].all(dim=-1)
+
+    start = torch.tensor([*range(18), 12, 19], device=corners.device)
+    end = torch.tensor([*range(1, 19), 19, 13], device=corners.device)
+    eligible = complete[:, start] & complete[:, end]
+    # A labeled T13 (V19) sits between T12 (V12) and L1 (V13).
+    eligible[:, 12] &= ~(anchor[:, 19] | batch["visible"][:, 19].any(dim=-1))
+    return (predicted[:, end] - predicted[:, start]) - (truth[:, end] - truth[:, start]), eligible
+
+
 def load_refiner(weights, device):
     checkpoint = torch.load(weights, map_location="cpu", weights_only=True)
     if checkpoint.get("version") not in (1, 2) or checkpoint.get("architecture") != "spine_refine":
