@@ -93,6 +93,10 @@ def anchor_choices(case):
     return sorted(level for level, example in case.examples.items() if example.visible.all()) if len(case.examples) > 1 else []
 
 
+def center_error(example):
+    return float(np.linalg.norm((example.truth - example.prediction.xy).mean(axis=0)))
+
+
 def initial_predictions(case):
     return case.predictions if case.predictions is not None else {
         level: example.prediction for level, example in case.examples.items()
@@ -100,10 +104,20 @@ def initial_predictions(case):
 
 
 class SpineInteractionDataset(Dataset):
-    def __init__(self, cases, features, *, training, seed):
-        self.items = [(case, anchors) for case in cases if (anchors := anchor_choices(case))]
-        if not self.items:
+    def __init__(self, cases, features, *, training, seed, anchor_selection="random"):
+        eligible = [(case, anchors) for case in cases if (anchors := anchor_choices(case))]
+        if not eligible:
             raise ValueError("No images contain a fully visible confirmed vertebra and another supervised vertebra")
+        self.image_count = len(eligible)
+        if not training or anchor_selection == "random":
+            self.items = eligible
+        elif anchor_selection == "worst":
+            self.items = [(case, [max(anchors, key=lambda level: center_error(case.examples[level]))])
+                          for case, anchors in eligible]
+        elif anchor_selection == "all":
+            self.items = [(case, [anchor]) for case, anchors in eligible for anchor in anchors]
+        else:
+            raise ValueError(f"Unknown training anchor selection: {anchor_selection}")
         self.features = features
         self.training = training
         self.seed = seed

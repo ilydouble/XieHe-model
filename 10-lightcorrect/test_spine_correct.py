@@ -68,3 +68,33 @@ def test_padding_does_not_change_predictions_for_real_levels(spine):
         separate = model(crop[None], geom[None], torch.ones((1, 2), dtype=torch.bool))
         together = model(inputs[0], inputs[1], inputs[-1])
     torch.testing.assert_close(separate[0], together[0, :2], atol=1e-6, rtol=1e-5)
+
+
+def test_training_anchor_strategies_use_only_eligible_levels(spine, tmp_path):
+    context, predictions = spine
+    torch.save({"version": 1, "feature": context.feature, "shape": list(context.shape), "imgsz": context.imgsz},
+               tmp_path / "sample.pt")
+    first = predictions[3]
+    second = predictions[4]
+    # The first vertebra has a large error at individual corners but no center displacement.
+    first_truth = first.xy + np.array([[-12, 0], [12, 0], [12, 0], [-12, 0]], dtype=np.float32)
+    second_truth = second.xy + np.array([1, 4], dtype=np.float32)
+    case = Case(tmp_path / "sample.png", context.shape, {
+        3: Example(first, first_truth, np.ones(4, dtype=bool)),
+        4: Example(second, second_truth, np.ones(4, dtype=bool)),
+        5: Example(second, second.xy + 25, np.array([True, True, True, False])),
+    })
+    random, worst, all_levels = [SpineInteractionDataset([case], tmp_path, training=True, seed=3,
+                                                       anchor_selection=mode)
+                                 for mode in ("random", "worst", "all")]
+    assert [len(dataset) for dataset in (random, worst, all_levels)] == [1, 1, 2]
+    assert [dataset.image_count for dataset in (random, worst, all_levels)] == [1, 1, 1]
+    assert worst[0][3].any(dim=1).tolist() == [True, False, True]
+    assert [all_levels[i][3].any(dim=1).tolist() for i in range(2)] == [
+        [False, True, True], [True, False, True]
+    ]
+    validation = [SpineInteractionDataset([case], tmp_path, training=False, seed=7, anchor_selection=mode)
+                  for mode in ("random", "worst", "all")]
+    assert all(len(dataset) == 1 for dataset in validation)
+    for sample in validation[1:]:
+        torch.testing.assert_close(validation[0][0][3], sample[0][3])

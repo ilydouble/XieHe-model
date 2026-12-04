@@ -158,7 +158,9 @@ def main():
     parser.add_argument("--predictions", required=True, type=Path)
     parser.add_argument("--features", type=Path, help="Train the simultaneous-edit head from cached YOLO P3 tensors")
     parser.add_argument("--whole-vertebra", action="store_true",
-                        help="Confirm all four corners of a random vertebra and correct the other levels")
+                        help="Confirm all four corners of one vertebra and correct the other levels")
+    parser.add_argument("--anchor-selection", choices=("random", "worst", "all"), default="random",
+                        help="Training anchors for --whole-vertebra: random, largest initial center error, or every eligible level")
     parser.add_argument("--init-weights", type=Path, help="Start from an existing LightCorrect checkpoint")
     parser.add_argument("--lr", type=float, default=3e-4, help="AdamW learning rate (default: 0.0003)")
     parser.add_argument("--correction-augment", type=float, default=0.0,
@@ -195,6 +197,8 @@ def main():
         parser.error("--whole-vertebra requires --features and a nonnegative seed")
     if args.whole_vertebra and (args.correction_augment or args.real_hard_weight != 1):
         parser.error("Synthetic corner noise and hard-corner weighting apply only to the within-vertebra mode")
+    if not args.whole_vertebra and args.anchor_selection != "random":
+        parser.error("--anchor-selection requires --whole-vertebra")
     if any((args.output / filename).exists() for filename in ("metrics.jsonl", "best.pt", "last.pt")):
         parser.error("The output already contains a run; choose a new output directory")
     torch.manual_seed(args.seed)
@@ -213,15 +217,17 @@ def main():
     epoch_runner = run_epoch
     checkpoint_config = {"version": 1}
     if args.whole_vertebra:
-        train_data = SpineInteractionDataset(train, train_features, training=True, seed=args.seed)
+        train_data = SpineInteractionDataset(train, train_features, training=True, seed=args.seed,
+                                             anchor_selection=args.anchor_selection)
         val_data = SpineInteractionDataset(val, val_features, training=False, seed=args.seed)
         channels = train_data.context(train_data.items[0][0]).feature.shape[0]
         checkpoint_config = {"version": SPINE_VERSION, "feature_channels": channels}
         model = SpineFeatureCorrect(channels)
         collate = collate_spines
         epoch_runner = run_spine_epoch
-        print(json.dumps({"train_anchor_images": len(train_data), "val_anchor_images": len(val_data),
-                          "confirmed_vertebrae_per_image": 1}), flush=True)
+        print(json.dumps({"anchor_selection": args.anchor_selection, "train_anchor_images": train_data.image_count,
+                          "train_interactions_per_epoch": len(train_data), "val_anchor_images": len(val_data),
+                          "confirmed_vertebrae_per_interaction": 1}), flush=True)
     elif args.features is None:
         train_data, val_data = InteractionDataset(train, True), InteractionDataset(val, False)
         model = LightCorrect()
@@ -267,6 +273,10 @@ def main():
             checkpoint = {**checkpoint_config, "state_dict": model.state_dict(), "metrics": metrics,
                           "correction_augment": args.correction_augment, "lr": args.lr,
                           "real_hard_weight": args.real_hard_weight, "real_hard_threshold": args.real_hard_threshold}
+            if args.whole_vertebra:
+                checkpoint.update({"anchor_selection": args.anchor_selection,
+                                   "train_interactions_per_epoch": len(train_data),
+                                   "optimizer_steps_per_epoch": len(train_loader)})
             temporary = args.output / "checkpoint.tmp"
             torch.save(checkpoint, temporary)
             temporary.replace(args.output / "last.pt")
