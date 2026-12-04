@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Train a full-image residual corrector from frozen YOLO predictions and features."""
+
+import argparse
+import json
+import math
+from pathlib import Path
+
+import torch
+from torch.nn import functional as F
+from torch.utils.data import DataLoader
+
+from refine_data import REPO, RefinementDataset
+from refiner import SpineRefiner
+
+
+def loss_for_batch(result, batch, grid, hard_weight):
+    visible = batch["visible"]
+    truth = batch["truth"]
+    initial_error = (batch["initial"] - truth).norm(dim=-1).masked_fill(~visible, 0)
+    diagonal = batch["diagonal_in_canvas"][:, None]
+    severe = initial_error.amax(dim=-1) >= .02 * diagonal
+    weight = torch.where(severe, hard_weight, 1.)
+    corner_error = F.smooth_l1_loss(100 * result.corners[visible], 100 * truth[visible], reduction="none").mean(1)
+    corner_weight = weight[..., None].expand_as(visible)[visible]
+    regression = (corner_error * corner_weight).sum() / corner_weight.sum()
+    eligible = visible.any(-1)
+    move = (initial_error.sum(-1) / visible.sum(-1).clamp_min(1)) >= .003 * diagonal
+    movement = F.binary_cross_entropy_with_logits(result.gate[eligible], move[eligible].float(),
+                                                  weight=weight[eligible])
+    complete = visible.all(-1)
+    if complete.any():
+        logits = result.center_logits[complete]
+        center = truth[complete].mean(1)
+        distances = (grid - center[:, None]).square().sum(-1)
+        invalid = logits == torch.finfo(logits.dtype).min
+        cell = distances.masked_fill(invalid, torch.inf).argmin(1)
+        location = F.cross_entropy(logits, cell, reduction="none")
+        auxiliary = (location * weight[complete]).sum() / weight[complete].sum()
+    else:
+        auxiliary = regression.new_zeros(())
+    return regression + .05 * movement + .05 * auxiliary
+
+
+def run_epoch(model, loader, device, optimizer, hard_weight, name):
+    model.train(optimizer is not None)
+    sums = torch.zeros(2)
+    points = 0
+    with torch.set_grad_enabled(optimizer is not None):
+        for step, batch in enumerate(loader, 1):
+            pyramid = tuple(t.to(device) for t in batch.pop("pyramid"))
+            batch = {k: v.to(device) for k, v in batch.items()}
+            result = model(pyramid, *(batch[k] for k in ("initial", "geometry", "present", "padding")))
+            if optimizer is not None:
+                optimizer.zero_grad(set_to_none=True)
+                loss_for_batch(result, batch, model.grid, hard_weight).backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
+                optimizer.step()
+            with torch.no_grad():
+                padding = batch["padding"][:, None, None]
+                predicted = result.corners.clamp(min=padding, max=1 - padding)
+                visible = batch["visible"]
+                model_px = (predicted - batch["truth"]).norm(dim=-1) * batch["scale"][:, None, None]
+                original_px = (batch["initial"] - batch["truth"]).norm(dim=-1) * batch["scale"][:, None, None]
+                sums += torch.stack((model_px[visible].sum(), original_px[visible].sum())).cpu()
+                points += int(visible.sum())
+            if step == 1 or step % 25 == 0 or step == len(loader):
+                print(f"[{name}] {step}/{len(loader)} batches, model {sums[0] / points:.3f} px, "
+                      f"manual only {sums[1] / points:.3f} px", flush=True)
+    return (sums / points).tolist()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", type=Path, default=REPO / "datasets/pose_corner_data")
+    parser.add_argument("--predictions", type=Path, required=True)
+    parser.add_argument("--features", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--epochs", type=int, default=60)
+    parser.add_argument("--batch", type=int, default=8)
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--hard-weight", type=float, default=3.)
+    parser.add_argument("--width", type=int, default=128)
+    parser.add_argument("--layers", type=int, default=3)
+    parser.add_argument("--grid-size", type=int, default=40)
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+    if (min(args.epochs, args.batch, args.width, args.layers, args.grid_size, args.limit or 1) < 1
+            or args.limit == 0 or args.width % 8 or min(args.workers, args.seed) < 0
+            or not math.isfinite(args.lr) or args.lr <= 0
+            or not math.isfinite(args.hard_weight) or args.hard_weight < 1):
+        parser.error("Use positive settings, a width divisible by 8, and hard weight at least 1")
+    if any((args.output / filename).exists() for filename in ("metrics.jsonl", "best.pt", "last.pt")):
+        parser.error("Choose a fresh output directory for this run")
+    torch.manual_seed(args.seed)
+    train = RefinementDataset(args.data, args.predictions, args.features, "train", args.limit, args.seed)
+    val = RefinementDataset(args.data, args.predictions, args.features, "val", args.limit, args.seed)
+    if (train.channels, train.detector) != (val.channels, val.detector):
+        parser.error("Train and validation must use the same feature format and YOLO checkpoint")
+    device = torch.device(args.device)
+    config = {"channels": train.channels, "width": args.width, "layers": args.layers, "grid_size": args.grid_size}
+    model = SpineRefiner(**config).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    options = dict(batch_size=args.batch, num_workers=args.workers, pin_memory=device.type == "cuda",
+                   persistent_workers=args.workers > 0)
+    train_loader = DataLoader(train, shuffle=True, **options)
+    val_loader = DataLoader(val, **options)
+    print(json.dumps({"train_images": len(train), "val_images": len(val), "feature_channels": train.channels,
+                      "model_parameters": sum(p.numel() for p in model.parameters())}), flush=True)
+    args.output.mkdir(parents=True, exist_ok=True)
+    best = float("inf")
+    with (args.output / "metrics.jsonl").open("w", encoding="utf-8") as log:
+        for epoch in range(1, args.epochs + 1):
+            train_error, _ = run_epoch(model, train_loader, device, optimizer, args.hard_weight, f"train {epoch}")
+            val_error, baseline = run_epoch(model, val_loader, device, None, 1., f"val {epoch}")
+            stats = {"epoch": epoch, "train_mean_error_px": train_error, "val_mean_error_px": val_error,
+                     "val_manual_only_px": baseline, "val_gain_px": baseline - val_error}
+            print(json.dumps(stats), flush=True)
+            log.write(json.dumps(stats) + "\n")
+            log.flush()
+            checkpoint = {"version": 1, "architecture": "spine_refine", "state_dict": model.state_dict(),
+                          "config": config, "metrics": stats, "hard_weight": args.hard_weight, "seed": args.seed,
+                          "detector_sha256": train.detector}
+            temporary = args.output / "checkpoint.tmp"
+            torch.save(checkpoint, temporary)
+            temporary.replace(args.output / "last.pt")
+            if val_error < best:
+                best = val_error
+                torch.save(checkpoint, temporary)
+                temporary.replace(args.output / "best.pt")
+
+
+if __name__ == "__main__":
+    main()
