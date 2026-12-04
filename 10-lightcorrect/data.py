@@ -30,6 +30,7 @@ class Case:
     image: Path
     shape: tuple[int, int]
     examples: dict[int, Example]
+    predictions: dict[int, Vertebra] | None = None
 
 
 def read_image(path):
@@ -164,7 +165,7 @@ def read_cases(data, predictions, split, limit=None, *, feature_dir=None, progre
                 feature_file = feature_dir / f"{image.stem}.pt"
                 if not feature_file.is_file():
                     raise FileNotFoundError(f"{split}: missing YOLO P3 feature cache: {feature_file}")
-            cases.append(Case(image, (height, width), examples))
+            cases.append(Case(image, (height, width), examples, found))
             counts["eligible_vertebrae"] += len(examples)
         if progress and (index % 100 == 0 or index == len(pairs)):
             print(f"[{split}] Checked {index}/{len(pairs)} images, "

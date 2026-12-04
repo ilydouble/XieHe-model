@@ -132,3 +132,40 @@ python 10-lightcorrect/train_third_point.py \
 ```
 
 数据目录包含 `train.pt`、`val.pt` 和 `test.pt`，权重目录包含 `best.pt` 和 `report.json`。`third_point.py` 提供加载与推理函数，加载时核对固定 YOLO 和 LightCorrect 的权重指纹。推荐函数接收原始 YOLO 预测与两个已确认坐标，返回建议修改的角点编号。
+
+## 整节人工确认后的跨椎体纠错
+
+加 `--whole-vertebra` 训练跨椎体权重。每张片每轮随机抽取一节四角可见且已检出的椎体，用标注模拟四个角全部人工确认。纠错头读取整张片的 YOLO 角点、P3 局部特征和这一节的人工修正，更新其他已检出椎体。监督只来自其他椎体的可见角点。
+
+### 训练与评估
+
+从 Model 目录运行，复用已有的全量 YOLO 预测和 P3 特征：
+
+```bash
+python -u 10-lightcorrect/train.py --whole-vertebra \
+  --predictions 10-lightcorrect/runs/yolo_p3/predictions \
+  --features 10-lightcorrect/runs/yolo_p3/features \
+  --output 10-lightcorrect/runs/ap_cross_vertebra \
+  --device cuda:0 --epochs 60 --batch 8 --workers 4
+
+python -u 10-lightcorrect/evaluate.py --whole-vertebra \
+  --predictions 10-lightcorrect/runs/yolo_p3/predictions \
+  --features 10-lightcorrect/runs/yolo_p3/features \
+  --weights 10-lightcorrect/runs/ap_cross_vertebra/best.pt \
+  --output 10-lightcorrect/runs/ap_cross_vertebra/test.json \
+  --device cuda:0 --anchor-draws 5 --seed 0
+```
+
+评估默认每张片随机抽一节。`--anchor-draws 5` 表示同一张片最多抽五节，分别从原预测模拟五次独立操作，每次只确认一节。各方法使用同一批确认节，报告中只统计未确认椎体。相邻组按标注纵向顺序，取确认椎体上下最近的已检出椎体。`--min-initial-error .02` 可限定为只从初始误差较大的椎体里抽确认节。
+
+### 对单张片执行整节纠错
+
+传入原始 YOLO 预测、该图 P3 缓存和同一节的四个真实人工坐标。下面的角点坐标是示例，需替换成当前医生的修改。
+
+```bash
+python 10-lightcorrect/correct.py --whole-vertebra \
+  --image /path/to/ap.png --predictions /path/to/yolo_prediction.json \
+  --features /path/to/p3.pt --weights 10-lightcorrect/runs/ap_cross_vertebra/best.pt \
+  --edits '[[3,0,451,682],[3,1,506,683],[3,2,507,712],[3,3,450,710]]' \
+  --output 10-lightcorrect/runs/cross_vertebra_corrected.json
+```

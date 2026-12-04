@@ -14,6 +14,7 @@ from torch.utils.data import DataLoader, Dataset
 
 from data import REPO, read_cases, read_image
 from lightcorrect import LightCorrect, Vertebra, interaction_input
+from spine_correct import SPINE_VERSION, SpineFeatureCorrect, SpineInteractionDataset, collate_spines, run_spine_epoch
 from yolo_features import YoloFeatureCorrect, feature_input, load_features
 
 
@@ -156,6 +157,8 @@ def main():
     parser.add_argument("--data", type=Path, default=REPO / "datasets/pose_corner_data")
     parser.add_argument("--predictions", required=True, type=Path)
     parser.add_argument("--features", type=Path, help="Train the simultaneous-edit head from cached YOLO P3 tensors")
+    parser.add_argument("--whole-vertebra", action="store_true",
+                        help="Confirm all four corners of a random vertebra and correct the other levels")
     parser.add_argument("--init-weights", type=Path, help="Start from an existing LightCorrect checkpoint")
     parser.add_argument("--lr", type=float, default=3e-4, help="AdamW learning rate (default: 0.0003)")
     parser.add_argument("--correction-augment", type=float, default=0.0,
@@ -188,6 +191,10 @@ def main():
         parser.error("--real-hard-threshold must be in (0,1]")
     if args.real_hard_weight > 1 and args.features is None:
         parser.error("--real-hard-weight requires --features")
+    if args.whole_vertebra and (args.features is None or args.seed < 0):
+        parser.error("--whole-vertebra requires --features and a nonnegative seed")
+    if args.whole_vertebra and (args.correction_augment or args.real_hard_weight != 1):
+        parser.error("Synthetic corner noise and hard-corner weighting apply only to the within-vertebra mode")
     if any((args.output / filename).exists() for filename in ("metrics.jsonl", "best.pt", "last.pt")):
         parser.error("The output already contains a run; choose a new output directory")
     torch.manual_seed(args.seed)
@@ -203,8 +210,19 @@ def main():
                                feature_dir=val_features, progress=True)
     print(json.dumps({"train": train_stats, "val": val_stats}), flush=True)
     collate = None
+    epoch_runner = run_epoch
     checkpoint_config = {"version": 1}
-    if args.features is None:
+    if args.whole_vertebra:
+        train_data = SpineInteractionDataset(train, train_features, training=True, seed=args.seed)
+        val_data = SpineInteractionDataset(val, val_features, training=False, seed=args.seed)
+        channels = train_data.context(train_data.items[0][0]).feature.shape[0]
+        checkpoint_config = {"version": SPINE_VERSION, "feature_channels": channels}
+        model = SpineFeatureCorrect(channels)
+        collate = collate_spines
+        epoch_runner = run_spine_epoch
+        print(json.dumps({"train_anchor_images": len(train_data), "val_anchor_images": len(val_data),
+                          "confirmed_vertebrae_per_image": 1}), flush=True)
+    elif args.features is None:
         train_data, val_data = InteractionDataset(train, True), InteractionDataset(val, False)
         model = LightCorrect()
     else:
@@ -240,8 +258,8 @@ def main():
     best = float("inf")
     with (args.output / "metrics.jsonl").open("w", encoding="utf-8") as log:
         for epoch in range(1, args.epochs + 1):
-            training = run_epoch(model, train_loader, device, optimizer, progress_label=f"train {epoch}/{args.epochs}")
-            validation = run_epoch(model, val_loader, device, progress_label=f"val {epoch}/{args.epochs}")
+            training = epoch_runner(model, train_loader, device, optimizer, progress_label=f"train {epoch}/{args.epochs}")
+            validation = epoch_runner(model, val_loader, device, progress_label=f"val {epoch}/{args.epochs}")
             metrics = {"epoch": epoch, "train_mean_error_px": training, "val_mean_error_px": validation}
             print(json.dumps(metrics), flush=True)
             log.write(json.dumps(metrics) + "\n")
