@@ -17,10 +17,12 @@ class Refined:
     corners: torch.Tensor
     gate: torch.Tensor
     center_logits: torch.Tensor
+    anchor_gate: torch.Tensor | None = None
+    anchor_shift: torch.Tensor | None = None
 
 
 class SpineRefiner(nn.Module):
-    def __init__(self, channels, width=128, layers=3, grid_size=40):
+    def __init__(self, channels, width=128, layers=3, grid_size=40, anchor_constraints=False):
         super().__init__()
         self.projections = nn.ModuleList(nn.Conv2d(c, width, 1) for c in channels)
         self.fuse = nn.Sequential(nn.Conv2d(width, width, 3, padding=1), nn.GroupNorm(8, width), nn.SiLU())
@@ -33,6 +35,12 @@ class SpineRefiner(nn.Module):
         self.center_query = nn.Linear(width, width)
         self.displacement = nn.Linear(width + 2, 10)
         self.gate = nn.Linear(width, 1)
+        self.anchor_transfer = None
+        if anchor_constraints:
+            self.anchor_transfer = nn.Sequential(nn.Linear(width + 4, width // 2), nn.SiLU(),
+                                                 nn.Linear(width // 2, 1))
+            nn.init.zeros_(self.anchor_transfer[-1].weight)
+            nn.init.constant_(self.anchor_transfer[-1].bias, -4.)
         nn.init.zeros_(self.displacement.weight)
         nn.init.zeros_(self.displacement.bias)
         nn.init.constant_(self.gate.bias, -1.)
@@ -51,7 +59,11 @@ class SpineRefiner(nn.Module):
         # A very narrow crop can fall between all the discrete grid centers.
         nearest_center = (self.grid - .5).square().sum(-1).argmin()
         valid[:, nearest_center] |= ~valid.any(dim=1)
-        queries = self.geometry(geometry) + self.level_embedding.weight
+        base_geometry = geometry
+        if self.anchor_transfer is not None:
+            base_geometry = geometry.clone()
+            base_geometry[..., 13:] = 0
+        queries = self.geometry(base_geometry) + self.level_embedding.weight
         hidden = self.decoder(queries, memory, tgt_key_padding_mask=~present, memory_key_padding_mask=~valid)
         logits = self.center_query(hidden) @ memory.transpose(1, 2) / math.sqrt(memory.shape[-1])
         logits = logits.masked_fill(~valid[:, None], torch.finfo(logits.dtype).min)
@@ -63,12 +75,33 @@ class SpineRefiner(nn.Module):
         shape = shape - shape.mean(dim=-2, keepdim=True)
         gate = self.gate(hidden)[..., 0]
         corners = initial + gate.sigmoid()[..., None, None] * (translation + shape)
+        if self.anchor_transfer is not None:
+            centers = initial.mean(dim=-2)
+            anchor_center = (centers * geometry[..., 12:13]).sum(dim=1)
+            shift = geometry[..., 13:].reshape(initial.shape).mean(dim=-2).sum(dim=1)
+            shared = shift[:, None].expand_as(centers)
+            relative = centers - (anchor_center[:, None] + shared)
+            anchor_gate = self.anchor_transfer(torch.cat((hidden, relative, 10 * shared), dim=-1))[..., 0]
+            corners = corners + anchor_gate.sigmoid()[..., None, None] * shared[..., None, :]
+            return Refined(corners, gate, logits, anchor_gate, shift)
         return Refined(corners, gate, logits)
+
+
+def anchor_transfer_loss(result, batch, complete, weight):
+    shift = result.anchor_shift[:, None]
+    shift_norm = shift.square().sum(dim=-1)
+    eligible = complete & (shift_norm.sqrt() >= .002 * batch["diagonal_in_canvas"][:, None])
+    if not eligible.any():
+        return result.corners.new_zeros(())
+    center_delta = (batch["truth"] - batch["initial"]).mean(dim=-2)
+    target = ((center_delta * shift).sum(-1) / shift_norm.clamp_min(1e-8)).clamp(0, 1)
+    loss = F.binary_cross_entropy_with_logits(result.anchor_gate[eligible], target[eligible], reduction="none")
+    return (loss * weight[eligible]).sum() / weight[eligible].sum()
 
 
 def load_refiner(weights, device):
     checkpoint = torch.load(weights, map_location="cpu", weights_only=True)
-    if checkpoint.get("version") != 1 or checkpoint.get("architecture") != "spine_refine":
+    if checkpoint.get("version") not in (1, 2) or checkpoint.get("architecture") != "spine_refine":
         raise ValueError("Expected a checkpoint from 11-spine_refine/train.py")
     model = SpineRefiner(**checkpoint["config"])
     model.load_state_dict(checkpoint["state_dict"])

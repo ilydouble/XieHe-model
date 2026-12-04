@@ -11,7 +11,7 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from refine_data import REPO, RefinementDataset
-from refiner import SpineRefiner
+from refiner import SpineRefiner, anchor_transfer_loss
 
 
 def loss_for_batch(result, batch, grid, hard_weight):
@@ -39,12 +39,23 @@ def loss_for_batch(result, batch, grid, hard_weight):
         auxiliary = (location * weight[complete]).sum() / weight[complete].sum()
     else:
         auxiliary = regression.new_zeros(())
-    return regression + .05 * movement + .05 * auxiliary
+    total = regression + .05 * movement + .05 * auxiliary
+    if result.anchor_gate is not None:
+        total = total + .15 * anchor_transfer_loss(result, batch, complete, weight)
+        # Penalize new error on initially accurate corners, while allowing small harmless changes.
+        accurate = visible & (initial_error <= .003 * diagonal[..., None])
+        if accurate.any():
+            after = (result.corners[accurate] - truth[accurate]).norm(dim=-1)
+            allowance = (.0005 * diagonal[..., None]).expand_as(initial_error)[accurate]
+            added_error = (after - initial_error[accurate] - allowance).clamp_min(0)
+            total = total + .25 * (100 * added_error).mean()
+    return total
 
 
 def run_epoch(model, loader, device, optimizer, hard_weight, name):
     model.train(optimizer is not None)
-    sums = torch.zeros(2)
+    verify_condition = optimizer is None and model.anchor_transfer is not None
+    sums = torch.zeros(4)
     points = 0
     with torch.set_grad_enabled(optimizer is not None):
         for step, batch in enumerate(loader, 1):
@@ -62,7 +73,15 @@ def run_epoch(model, loader, device, optimizer, hard_weight, name):
                 visible = batch["visible"]
                 model_px = (predicted - batch["truth"]).norm(dim=-1) * batch["scale"][:, None, None]
                 original_px = (batch["initial"] - batch["truth"]).norm(dim=-1) * batch["scale"][:, None, None]
-                sums += torch.stack((model_px[visible].sum(), original_px[visible].sum())).cpu()
+                sums[:2] += torch.stack((model_px[visible].sum(), original_px[visible].sum())).cpu()
+                if verify_condition:
+                    zero_input = batch["geometry"].clone()
+                    zero_input[..., 13:] = 0
+                    zero = model(pyramid, batch["initial"], zero_input, batch["present"], batch["padding"])
+                    zero_corners = zero.corners.clamp(min=padding, max=1 - padding)
+                    zero_px = (zero_corners - batch["truth"]).norm(dim=-1) * batch["scale"][:, None, None]
+                    changed_px = (predicted - zero_corners).norm(dim=-1) * batch["scale"][:, None, None]
+                    sums[2:] += torch.stack((zero_px[visible].sum(), changed_px[visible].sum())).cpu()
                 points += int(visible.sum())
             if step == 1 or step % 25 == 0 or step == len(loader):
                 print(f"[{name}] {step}/{len(loader)} batches, model {sums[0] / points:.3f} px, "
@@ -82,6 +101,8 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--hard-weight", type=float, default=3.)
+    parser.add_argument("--anchor-constraints", action="store_true",
+                        help="Use supervised, bounded anchor displacement transfer and protect initially accurate corners")
     parser.add_argument("--width", type=int, default=128)
     parser.add_argument("--layers", type=int, default=3)
     parser.add_argument("--grid-size", type=int, default=40)
@@ -101,7 +122,8 @@ def main():
     if (train.channels, train.detector) != (val.channels, val.detector):
         parser.error("Train and validation must use the same feature format and YOLO checkpoint")
     device = torch.device(args.device)
-    config = {"channels": train.channels, "width": args.width, "layers": args.layers, "grid_size": args.grid_size}
+    config = {"channels": train.channels, "width": args.width, "layers": args.layers, "grid_size": args.grid_size,
+              "anchor_constraints": args.anchor_constraints}
     model = SpineRefiner(**config).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     options = dict(batch_size=args.batch, num_workers=args.workers, pin_memory=device.type == "cuda",
@@ -114,14 +136,18 @@ def main():
     best = float("inf")
     with (args.output / "metrics.jsonl").open("w", encoding="utf-8") as log:
         for epoch in range(1, args.epochs + 1):
-            train_error, _ = run_epoch(model, train_loader, device, optimizer, args.hard_weight, f"train {epoch}")
-            val_error, baseline = run_epoch(model, val_loader, device, None, 1., f"val {epoch}")
+            train_error, *_ = run_epoch(model, train_loader, device, optimizer, args.hard_weight, f"train {epoch}")
+            val_error, baseline, zero, condition_shift = run_epoch(model, val_loader, device, None, 1., f"val {epoch}")
             stats = {"epoch": epoch, "train_mean_error_px": train_error, "val_mean_error_px": val_error,
                      "val_manual_only_px": baseline, "val_gain_px": baseline - val_error}
+            if args.anchor_constraints:
+                stats.update({"val_zero_edit_px": zero, "val_condition_gain_px": zero - val_error,
+                              "val_condition_shift_px": condition_shift})
             print(json.dumps(stats), flush=True)
             log.write(json.dumps(stats) + "\n")
             log.flush()
-            checkpoint = {"version": 1, "architecture": "spine_refine", "state_dict": model.state_dict(),
+            checkpoint = {"version": 2 if args.anchor_constraints else 1,
+                          "architecture": "spine_refine", "state_dict": model.state_dict(),
                           "config": config, "metrics": stats, "hard_weight": args.hard_weight, "seed": args.seed,
                           "detector_sha256": train.detector}
             temporary = args.output / "checkpoint.tmp"

@@ -22,6 +22,8 @@ def main():
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--split", choices=("val", "test"), default="test")
     parser.add_argument("--anchor-draws", type=int, default=5)
+    parser.add_argument("--condition-ablation", action="store_true",
+                        help="Also score the same anchor when its manually supplied displacement is set to zero")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--limit", type=int)
     args = parser.parse_args()
@@ -30,7 +32,7 @@ def main():
     folder = args.features / args.split
     cases, coverage = read_cases(args.data, args.predictions, args.split, args.limit, feature_dir=folder)
     model, detector = load_refiner(args.weights, args.device)
-    totals = defaultdict(lambda: np.zeros(6, dtype=np.float64))
+    totals = defaultdict(lambda: np.zeros(8, dtype=np.float64))
     trials = 0
     for i, case in enumerate(cases):
         candidates = anchor_choices(case)
@@ -48,6 +50,8 @@ def main():
         for anchor in selection:
             truth = case.examples[anchor].truth
             result = apply_refiner(model, pyramid, raw, case.shape, anchor, truth)
+            zero = apply_refiner(model, pyramid, raw, case.shape, anchor,
+                                 raw[anchor].xy) if args.condition_ablation else None
             shift = (truth - raw[anchor].xy).mean(axis=0)
             position = order.index(anchor)
             neighbors = set(order[max(0, position - 1):position] + order[position + 1:position + 2])
@@ -62,9 +66,16 @@ def main():
                 group = ["all", "adjacent" if level in neighbors else "distant"]
                 if before.max() >= .02 * diagonal:
                     group.append("severe")
+                zero_error = 0.
+                condition_shift = 0.
+                if zero is not None:
+                    without_edit = zero[level].xy[visible]
+                    zero_error = np.linalg.norm(without_edit - label, axis=1).sum()
+                    condition_shift = np.linalg.norm(without_edit - result[level].xy[visible], axis=1).sum()
                 metrics = np.array([len(before), before.sum(), after.sum(),
                                     np.linalg.norm(translated - label, axis=1).sum(),
-                                    (after - before >= 5).sum(), (after <= .01 * diagonal).sum()])
+                                    (after - before >= 5).sum(), (after <= .01 * diagonal).sum(),
+                                    zero_error, condition_shift])
                 for name in group:
                     totals[name] += metrics
             trials += 1
@@ -72,11 +83,15 @@ def main():
         raise ValueError("No eligible whole-vertebra edit trials")
     report = {"coverage": coverage, "split": args.split, "seed": args.seed,
               "anchor_draws": args.anchor_draws, "trials": trials, "results": {}}
-    for name, (count, before, after, translated, worsened, within) in totals.items():
+    for name, (count, before, after, translated, worsened, within, zero_error, condition_shift) in totals.items():
         report["results"][name] = {"corners": int(count), "manual_only_px": before / count,
                                    "model_px": after / count, "gain_px": (before - after) / count,
                                    "translate_by_anchor_px": translated / count,
                                    "worsened_ge_5px_pct": 100 * worsened / count, "pck_1pct": 100 * within / count}
+        if args.condition_ablation:
+            report["results"][name].update({"zero_edit_px": zero_error / count,
+                                            "condition_gain_px": (zero_error - after) / count,
+                                            "condition_shift_px": condition_shift / count})
         print(name, json.dumps(report["results"][name]), flush=True)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

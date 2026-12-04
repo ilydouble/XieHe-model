@@ -48,3 +48,35 @@ def test_only_the_manual_level_supplies_displacements():
     assert geometry[:, 12].nonzero().flatten().tolist() == [3]
     assert torch.count_nonzero(geometry[4, 13:]) == 0
     torch.testing.assert_close(geometry[3, 13:], torch.tensor([2 / 160, 6 / 160] * 4))
+
+
+def test_constrained_model_only_transfers_the_bounded_anchor_translation():
+    shape, predictions = sample()
+    model = SpineRefiner((4,), width=16, layers=2, grid_size=8, anchor_constraints=True).eval()
+    with torch.no_grad():
+        model.anchor_transfer[-1].bias.zero_()
+        model.displacement.weight.normal_(0, .005)
+    pyramid = (torch.rand(4, 12, 12),)
+    target = predictions[3].xy.copy()
+    # These corner changes have a 4 px vertical shape variation around a (2, 6) translation.
+    edited = target + np.array([[2, 2], [2, 2], [2, 10], [2, 10]])
+    before = apply_refiner(model, pyramid, predictions, shape, 3, target)
+    after = apply_refiner(model, pyramid, predictions, shape, 3, edited)
+    np.testing.assert_allclose(after[4].xy - before[4].xy, np.tile([1, 3], (4, 1)), atol=1e-5)
+    np.testing.assert_array_equal(after[3].xy, edited)
+
+
+def test_anchor_transfer_targets_never_copy_an_opposite_shift():
+    from refiner import Refined, anchor_transfer_loss
+
+    logits = torch.tensor([[1., -1.]])
+    initial = torch.zeros((1, 2, 4, 2))
+    shift = torch.tensor([[.1, 0.]])
+    truth = initial.clone()
+    truth[0, 0, :, 0] = .05
+    truth[0, 1, :, 0] = -.1
+    result = Refined(initial, logits, logits, logits, shift)
+    batch = {"truth": truth, "initial": initial, "diagonal_in_canvas": torch.ones(1)}
+    actual = anchor_transfer_loss(result, batch, torch.ones((1, 2), dtype=torch.bool), torch.ones_like(logits))
+    expected = torch.nn.functional.binary_cross_entropy_with_logits(logits, torch.tensor([[.5, 0.]]))
+    torch.testing.assert_close(actual, expected)
