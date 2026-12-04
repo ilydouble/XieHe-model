@@ -17,6 +17,7 @@ def main():
     parser.add_argument("--features", type=Path)
     parser.add_argument("--yolo", type=Path, help="Run the first YOLO pass and reuse its neck features")
     parser.add_argument("--weights", type=Path, required=True)
+    parser.add_argument("--anchor-gate-threshold", type=float, help="Override the checkpoint's inference threshold")
     parser.add_argument("--anchor", type=int, required=True)
     parser.add_argument("--corners", required=True, help="Four [x,y] points in TL, TR, BR, BL order")
     parser.add_argument("--output", type=Path, required=True)
@@ -27,7 +28,7 @@ def main():
     cached = args.predictions is not None and args.features is not None
     if (args.yolo is None and not cached) or (args.yolo is not None and (args.predictions or args.features)):
         parser.error("Supply either --yolo or the pair --predictions and --features")
-    model, expected_digest = load_refiner(args.weights, args.device)
+    model, expected_digest = load_refiner(args.weights, args.device, anchor_gate_threshold=args.anchor_gate_threshold)
     if args.yolo is not None:
         from prepare import predict_batch
         from ultralytics import YOLO

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from refine_data import REPO, anchor_choices, initial_predictions, load_pyramid, read_cases
+from refine_data import REPO, anchor_choices, initial_predictions, load_pyramid, read_cases, worst_center_anchor
 from refiner import apply_refiner, load_refiner
 
 
@@ -21,7 +21,10 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--split", choices=("val", "test"), default="test")
+    parser.add_argument("--anchor-policy", choices=("random", "worst_center"), default="random",
+                        help="Worst center uses one anchor per image, selected offline using labels")
     parser.add_argument("--anchor-draws", type=int, default=5)
+    parser.add_argument("--anchor-gate-threshold", type=float, help="Override the checkpoint's inference threshold")
     parser.add_argument("--condition-ablation", action="store_true",
                         help="Also score the same anchor when its manually supplied displacement is set to zero")
     parser.add_argument("--seed", type=int, default=0)
@@ -31,7 +34,8 @@ def main():
         parser.error("Use positive anchor draws and limit, and a nonnegative seed")
     folder = args.features / args.split
     cases, coverage = read_cases(args.data, args.predictions, args.split, args.limit, feature_dir=folder)
-    model, detector = load_refiner(args.weights, args.device)
+    model, detector = load_refiner(args.weights, args.device, anchor_gate_threshold=args.anchor_gate_threshold)
+    draws = 1 if args.anchor_policy == "worst_center" else args.anchor_draws
     totals = defaultdict(lambda: np.zeros(8, dtype=np.float64))
     trials = 0
     for i, case in enumerate(cases):
@@ -43,8 +47,11 @@ def main():
             raise ValueError(f"Feature cache uses a different YOLO checkpoint or format: {case.image.name}")
         raw = initial_predictions(case)
         order = sorted(case.examples, key=lambda k: case.examples[k].truth[case.examples[k].visible, 1].mean())
-        rng = np.random.default_rng((args.seed, i))
-        selection = rng.choice(candidates, min(args.anchor_draws, len(candidates)), replace=False)
+        if args.anchor_policy == "worst_center":
+            selection = [worst_center_anchor(case, candidates)]
+        else:
+            rng = np.random.default_rng((args.seed, i))
+            selection = rng.choice(candidates, min(draws, len(candidates)), replace=False)
         diagonal = np.hypot(*case.shape)
         bound = np.array(case.shape[::-1])
         for anchor in selection:
@@ -82,7 +89,8 @@ def main():
     if not trials:
         raise ValueError("No eligible whole-vertebra edit trials")
     report = {"coverage": coverage, "split": args.split, "seed": args.seed,
-              "anchor_draws": args.anchor_draws, "trials": trials, "results": {}}
+              "anchor_policy": args.anchor_policy, "anchor_draws": draws,
+              "anchor_gate_threshold": model.anchor_gate_threshold, "trials": trials, "results": {}}
     for name, (count, before, after, translated, worsened, within, zero_error, condition_shift) in totals.items():
         report["results"][name] = {"corners": int(count), "manual_only_px": before / count,
                                    "model_px": after / count, "gain_px": (before - after) / count,

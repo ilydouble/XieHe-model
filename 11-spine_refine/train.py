@@ -115,9 +115,14 @@ def main():
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--cosine-lr", action="store_true", help="Decay the learning rate to 1e-5")
+    parser.add_argument("--anchor-selection", choices=("random", "mixed"), default="random",
+                        help="Mixed training draws 70%% uniformly and 30%% by largest initial center error")
     parser.add_argument("--hard-weight", type=float, default=3.)
     parser.add_argument("--anchor-constraints", action="store_true",
                         help="Use supervised, bounded anchor displacement transfer and protect initially accurate corners")
+    parser.add_argument("--anchor-gate-threshold", type=float, default=0.,
+                        help="Suppress smaller anchor transfer gates during validation and inference")
     parser.add_argument("--neighbor-weight", type=float, default=0.,
                         help="Weight of the supervised anatomical neighbor-center vector loss")
     parser.add_argument("--width", type=int, default=128)
@@ -132,24 +137,34 @@ def main():
             or not math.isfinite(args.hard_weight) or args.hard_weight < 1
             or not math.isfinite(args.neighbor_weight) or args.neighbor_weight < 0):
         parser.error("Use positive settings, a width divisible by 8, hard weight at least 1, and nonnegative neighbor weight")
+    if args.cosine_lr and args.lr < 1e-5:
+        parser.error("--cosine-lr needs an initial learning rate of at least 1e-5")
+    if not 0 <= args.anchor_gate_threshold <= 1 or (args.anchor_gate_threshold and not args.anchor_constraints):
+        parser.error("--anchor-gate-threshold must be in [0, 1] and requires --anchor-constraints when nonzero")
     if any((args.output / filename).exists() for filename in ("metrics.jsonl", "best.pt", "last.pt")):
         parser.error("Choose a fresh output directory for this run")
     torch.manual_seed(args.seed)
-    train = RefinementDataset(args.data, args.predictions, args.features, "train", args.limit, args.seed)
+    train = RefinementDataset(args.data, args.predictions, args.features, "train", args.limit, args.seed,
+                              anchor_selection=args.anchor_selection)
     val = RefinementDataset(args.data, args.predictions, args.features, "val", args.limit, args.seed)
     if (train.channels, train.detector) != (val.channels, val.detector):
         parser.error("Train and validation must use the same feature format and YOLO checkpoint")
     device = torch.device(args.device)
     config = {"channels": train.channels, "width": args.width, "layers": args.layers, "grid_size": args.grid_size,
-              "anchor_constraints": args.anchor_constraints}
+              "anchor_constraints": args.anchor_constraints, "anchor_gate_threshold": args.anchor_gate_threshold}
     model = SpineRefiner(**config).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    scheduler = None
+    if args.cosine_lr:
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs - 1), eta_min=1e-5)
     options = dict(batch_size=args.batch, num_workers=args.workers, pin_memory=device.type == "cuda",
                    persistent_workers=args.workers > 0)
     train_loader = DataLoader(train, shuffle=True, **options)
     val_loader = DataLoader(val, **options)
     print(json.dumps({"train_images": len(train), "val_images": len(val), "feature_channels": train.channels,
-                      "model_parameters": sum(p.numel() for p in model.parameters())}), flush=True)
+                      "model_parameters": sum(p.numel() for p in model.parameters()),
+                      "anchor_selection": args.anchor_selection, "anchor_gate_threshold": args.anchor_gate_threshold,
+                      "cosine_lr": args.cosine_lr}), flush=True)
     args.output.mkdir(parents=True, exist_ok=True)
     best = float("inf")
     with (args.output / "metrics.jsonl").open("w", encoding="utf-8") as log:
@@ -159,7 +174,8 @@ def main():
             val_error, baseline, zero, condition_shift, neighbor_error, neighbor_baseline, pairs = run_epoch(
                 model, val_loader, device, None, 1., f"val {epoch}", args.neighbor_weight
             )
-            stats = {"epoch": epoch, "train_mean_error_px": train_error, "val_mean_error_px": val_error,
+            stats = {"epoch": epoch, "learning_rate": optimizer.param_groups[0]["lr"],
+                     "train_mean_error_px": train_error, "val_mean_error_px": val_error,
                      "val_manual_only_px": baseline, "val_gain_px": baseline - val_error,
                      "val_neighbor_vector_error_px": neighbor_error,
                      "val_neighbor_manual_only_px": neighbor_baseline, "val_neighbor_pairs": pairs}
@@ -173,6 +189,7 @@ def main():
                           "architecture": "spine_refine", "state_dict": model.state_dict(),
                           "config": config, "metrics": stats, "hard_weight": args.hard_weight, "seed": args.seed,
                           "neighbor_weight": args.neighbor_weight,
+                          "anchor_selection": args.anchor_selection, "initial_lr": args.lr, "cosine_lr": args.cosine_lr,
                           "detector_sha256": train.detector}
             temporary = args.output / "checkpoint.tmp"
             torch.save(checkpoint, temporary)
@@ -181,6 +198,8 @@ def main():
                 best = val_error
                 torch.save(checkpoint, temporary)
                 temporary.replace(args.output / "best.pt")
+            if scheduler is not None and epoch < args.epochs:
+                scheduler.step()
 
 
 if __name__ == "__main__":

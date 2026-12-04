@@ -66,6 +66,25 @@ def test_constrained_model_only_transfers_the_bounded_anchor_translation():
     np.testing.assert_array_equal(after[3].xy, edited)
 
 
+def test_small_anchor_gate_is_cut_off_only_in_eval():
+    shape, predictions = sample()
+    model = SpineRefiner((4,), width=16, layers=1, grid_size=8,
+                         anchor_constraints=True, anchor_gate_threshold=.2)
+    pyramid = (torch.rand(4, 12, 12),)
+    edited = predictions[3].xy + [2, 6]
+    encoded = encode_predictions(predictions, shape, 3, edited)
+    with torch.no_grad():
+        model.anchor_transfer[-1].bias.fill_(torch.tensor(.1).logit().item())
+        trained = model(tuple(feature[None] for feature in pyramid), **{
+            name: value[None] for name, value in encoded.items()
+        })
+    shift = (trained.corners[0, 4] - encoded["initial"][4]) * max(shape)
+    torch.testing.assert_close(shift, torch.tensor([[.2, .6]]).expand(4, 2), atol=1e-5, rtol=0)
+    result = apply_refiner(model.eval(), pyramid, predictions, shape, 3, edited)
+    np.testing.assert_allclose(result[4].xy, predictions[4].xy, atol=1e-5)
+    np.testing.assert_array_equal(result[3].xy, edited)
+
+
 def test_anchor_transfer_targets_never_copy_an_opposite_shift():
     from refiner import Refined, anchor_transfer_loss
 

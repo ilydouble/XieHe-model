@@ -62,3 +62,31 @@ python 11-spine_refine/correct.py \
 训练时可再加 `--neighbor-weight 0.2`，并使用一个新的输出目录。这项损失比较相邻椎体的中心连线与**该张片人工标注的中心连线**，同时监督左右和上下的相对位置。经过人工确认的节使用确认坐标。只有两节都有四角监督时才计算该项，T13（V19）按解剖顺序放在 T12（V12）和 L1（V13）之间。
 
 `--neighbor-weight` 默认为 0。严格对照可以让两组都使用 `--anchor-constraints`，只改变这个权重，沿用相同缓存和验证抽样。验证日志中的 `val_neighbor_vector_error_px` 是相邻中心向量的平均误差，`val_neighbor_manual_only_px` 使用同一锚点和同一批邻节，仅应用人工修改。角点误差和恶化比例仍按原来的口径比较。
+
+## 第一步实验 · 余弦学习率、混合锚点与门控截断
+
+从 `--anchor-constraints` 配置重新训练 100 轮，复用已有 YOLO 预测和 P3/P4/P5 特征缓存，邻节损失权重设为 0。训练时每张片有 70% 概率在可确认椎体中均匀随机选一节，有 30% 概率选 YOLO 初始中心误差最大的一节。均匀抽样也有机会抽到最差节。验证仍沿用固定的随机锚点。学习率从 `3e-4` 逐渐降到 `1e-5`，每轮记录在 `metrics.jsonl`。
+
+训练保持软门控。验证和推理时，门控值小于 0.2 的椎体关闭锚点位移传播，仍可由基础分支做局部修正。门槛随权重保存，`evaluate.py` 和 `correct.py` 默认采用保存的值。
+
+```bash
+python -u 11-spine_refine/train.py \
+  --predictions 11-spine_refine/runs/yolo_pyramid/predictions \
+  --features 11-spine_refine/runs/yolo_pyramid/features \
+  --output 11-spine_refine/runs/ap_refine_phase1 \
+  --anchor-constraints --neighbor-weight 0 \
+  --anchor-selection mixed --cosine-lr --anchor-gate-threshold 0.2 \
+  --device cuda:0 --epochs 100 --batch 8 --workers 4 --seed 0
+
+for policy in worst_center random; do
+  python -u 11-spine_refine/evaluate.py \
+    --predictions 11-spine_refine/runs/yolo_pyramid/predictions \
+    --features 11-spine_refine/runs/yolo_pyramid/features \
+    --weights 11-spine_refine/runs/ap_refine_phase1/best.pt \
+    --output "11-spine_refine/runs/ap_refine_phase1/test_${policy}.json" \
+    --split test --anchor-policy "$policy" --anchor-draws 5 \
+    --condition-ablation --device cuda:0 --seed 0
+done
+```
+
+`worst_center` 用标注离线选出每张片中心误差最大的一节，只评估其余椎体。先比较报告中 `all.model_px` 与同场景的 `all.manual_only_px`，再核对 `severe`、恶化至少 5 px 的比例和随机场景表现。如果需要调整门槛，用 `--split val --anchor-gate-threshold` 在验证集比较，确定后再跑测试集。

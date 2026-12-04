@@ -12,9 +12,13 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "10-lightcorrect"))
 
 from data import read_cases
-from spine_correct import anchor_choices, initial_predictions
+from spine_correct import anchor_choices, center_error, initial_predictions
 
 LEVELS = 20
+
+
+def worst_center_anchor(case, anchors):
+    return max(anchors, key=lambda level: center_error(case.examples[level]))
 
 
 def detector_digest(path):
@@ -77,13 +81,14 @@ def encode_predictions(predictions, shape, anchor, confirmed):
 class RefinementDataset(Dataset):
     """Simulate one confirmed whole level using the original YOLO detection errors."""
 
-    def __init__(self, data, predictions, features, split, limit, seed):
+    def __init__(self, data, predictions, features, split, limit, seed, anchor_selection="random"):
         self.features = features / split
         cases, self.coverage = read_cases(data, predictions, split, limit, feature_dir=self.features, progress=True)
         self.items = [(case, anchors) for case in cases if (anchors := anchor_choices(case))]
         if not self.items:
             raise ValueError(f"{split}: no image has a complete anchor and another supervised vertebra")
         self.training = split == "train"
+        self.anchor_selection = anchor_selection
         self.seed = seed
         case = self.items[0][0]
         pyramid, self.detector = load_pyramid(self.features / f"{case.image.stem}.pt", case.shape)
@@ -94,7 +99,9 @@ class RefinementDataset(Dataset):
 
     def __getitem__(self, index):
         case, anchors = self.items[index]
-        if self.training:
+        if self.training and self.anchor_selection == "mixed" and torch.rand(()).item() < .30:
+            anchor = worst_center_anchor(case, anchors)
+        elif self.training:
             anchor = anchors[torch.randint(len(anchors), ()).item()]
         else:
             anchor = int(np.random.default_rng((self.seed, index)).choice(anchors))

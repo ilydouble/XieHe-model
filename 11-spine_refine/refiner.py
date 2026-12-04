@@ -22,8 +22,12 @@ class Refined:
 
 
 class SpineRefiner(nn.Module):
-    def __init__(self, channels, width=128, layers=3, grid_size=40, anchor_constraints=False):
+    def __init__(self, channels, width=128, layers=3, grid_size=40, anchor_constraints=False,
+                 anchor_gate_threshold=0.):
         super().__init__()
+        if not 0 <= anchor_gate_threshold <= 1 or (anchor_gate_threshold and not anchor_constraints):
+            raise ValueError("Anchor gate threshold must be in [0, 1] and requires anchor constraints when nonzero")
+        self.anchor_gate_threshold = anchor_gate_threshold
         self.projections = nn.ModuleList(nn.Conv2d(c, width, 1) for c in channels)
         self.fuse = nn.Sequential(nn.Conv2d(width, width, 3, padding=1), nn.GroupNorm(8, width), nn.SiLU())
         self.position = nn.Linear(2, width)
@@ -82,7 +86,10 @@ class SpineRefiner(nn.Module):
             shared = shift[:, None].expand_as(centers)
             relative = centers - (anchor_center[:, None] + shared)
             anchor_gate = self.anchor_transfer(torch.cat((hidden, relative, 10 * shared), dim=-1))[..., 0]
-            corners = corners + anchor_gate.sigmoid()[..., None, None] * shared[..., None, :]
+            transfer = anchor_gate.sigmoid()
+            if not self.training and self.anchor_gate_threshold:
+                transfer = transfer.masked_fill(transfer < self.anchor_gate_threshold, 0.)
+            corners = corners + transfer[..., None, None] * shared[..., None, :]
             return Refined(corners, gate, logits, anchor_gate, shift)
         return Refined(corners, gate, logits)
 
@@ -117,11 +124,14 @@ def neighbor_vector_residual(corners, batch):
     return (predicted[:, end] - predicted[:, start]) - (truth[:, end] - truth[:, start]), eligible
 
 
-def load_refiner(weights, device):
+def load_refiner(weights, device, *, anchor_gate_threshold=None):
     checkpoint = torch.load(weights, map_location="cpu", weights_only=True)
     if checkpoint.get("version") not in (1, 2) or checkpoint.get("architecture") != "spine_refine":
         raise ValueError("Expected a checkpoint from 11-spine_refine/train.py")
-    model = SpineRefiner(**checkpoint["config"])
+    config = checkpoint["config"].copy()
+    if anchor_gate_threshold is not None:
+        config["anchor_gate_threshold"] = anchor_gate_threshold
+    model = SpineRefiner(**config)
     model.load_state_dict(checkpoint["state_dict"])
     return model.to(device).eval(), checkpoint.get("detector_sha256")
 
