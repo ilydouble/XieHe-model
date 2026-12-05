@@ -71,6 +71,10 @@ English slide draft · Nine slides for an approximately 10-minute talk
 
 ## 7. The latest Experiment 11 helped the severe subset most
 
+![Two bar charts comparing manual-only editing, LightCorrect 10, and the latest refiner 11. The left chart scores all other levels after a random edit. The right chart scores severe cases after an offline worst-anchor edit.](figures/ap_refinement_paired_results.png)
+
+[SVG for slides](figures/ap_refinement_paired_results.svg)
+
 Mean error on unedited corners in pixels. Each simulated trial confirms one whole vertebra. The random protocol repeats the trial independently for five different vertebrae per image.
 
 | Anchor chosen for the edit | Scored vertebrae | Manual only | 10, random-anchor model | 11, original anchor constraints | 11, latest, gate cutoff 0.2 |
@@ -99,6 +103,10 @@ Same Experiment 11 checkpoint, with the largest-error anchor selected offline.
 [Gate and zero-displacement ablations](../11-spine_refine/README.md)
 
 ## 9. Preliminary conclusions and next experiments
+
+![Experiment plan using the epoch-66 fixed gate as a baseline, followed by a gate based on target-level evidence and a separate local P3 refinement experiment. Each comparison uses the same images and edits.](figures/ap_refinement_next_experiments.png)
+
+[SVG for slides](figures/ap_refinement_next_experiments.svg)
 
 - **Within one vertebra,** one confirmed corner gave the clearest benefit in the local LightCorrect experiment.
 - **Across the spine,** the earlier LightCorrect model had the better overall result in the paired random-anchor comparison. Experiment 11 with explicit displacement transfer gave substantially lower error on severely mislocalized vertebrae when the edited anchor was the worst one on the image.

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="430" viewBox="0 0 1200 430" role="img">
+<title>Where should a manual edit propagate?</title>
+<g font-family="Arial, sans-serif">
+<rect x="0" y="0" width="1200" height="430" fill="#ffffff" rx="0" stroke="none"/>
+<text x="44" y="59" fill="#15283c" font-size="34" font-weight="700" text-anchor="start">Where should a manual edit propagate?</text>
+<text x="44" y="94" fill="#4c6176" font-size="20" font-weight="400" text-anchor="start">Start from the epoch-66 refiner and test each change separately</text>
+<defs><marker id="arrow" viewBox="0 0 10 7" refX="10" refY="3.5" markerWidth="10" markerHeight="7" orient="auto"><path d="M0 0 L10 3.5 L0 7 Z" fill="#1d4ed8"/></marker></defs>
+<path d="M368 213 H444" stroke="#1d4ed8" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M756 213 H832" stroke="#1d4ed8" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="44" y="134" width="320" height="158" fill="#eff6ff" rx="13" stroke="none"/>
+<text x="62" y="164" fill="#1d4ed8" font-size="15" font-weight="700" text-anchor="start">REFERENCE</text>
+<text x="62" y="198" fill="#15283c" font-size="23" font-weight="700" text-anchor="start">Fixed gate</text>
+<text x="62" y="227" fill="#4c6176" font-size="17" font-weight="400" text-anchor="start">Epoch 66 · cutoff 0.2</text>
+<text x="62" y="250" fill="#4c6176" font-size="17" font-weight="400" text-anchor="start">Save paired test results</text>
+<rect x="448" y="134" width="304" height="158" fill="#eefaf7" rx="13" stroke="none"/>
+<text x="466" y="164" fill="#0b766b" font-size="15" font-weight="700" text-anchor="start">EXPERIMENT 1</text>
+<text x="466" y="198" fill="#15283c" font-size="23" font-weight="700" text-anchor="start">Gate by target evidence</text>
+<text x="466" y="227" fill="#4c6176" font-size="17" font-weight="400" text-anchor="start">Test whether signs of misalignment</text>
+<text x="466" y="250" fill="#4c6176" font-size="17" font-weight="400" text-anchor="start">at the receiving level can guide</text>
+<text x="466" y="273" fill="#4c6176" font-size="17" font-weight="400" text-anchor="start">how much motion it inherits</text>
+<rect x="836" y="134" width="320" height="158" fill="#eff6ff" rx="13" stroke="none"/>
+<text x="854" y="164" fill="#1d4ed8" font-size="15" font-weight="700" text-anchor="start">EXPERIMENT 2</text>
+<text x="854" y="198" fill="#15283c" font-size="23" font-weight="700" text-anchor="start">Refine locally with P3</text>
+<text x="854" y="227" fill="#4c6176" font-size="17" font-weight="400" text-anchor="start">After coarse motion, resample</text>
+<text x="854" y="250" fill="#4c6176" font-size="17" font-weight="400" text-anchor="start">P3 around the new center</text>
+<text x="854" y="273" fill="#4c6176" font-size="17" font-weight="400" text-anchor="start">and predict corner offsets</text>
+<rect x="44" y="322" width="1112" height="69" fill="#f1f5f9" rx="11" stroke="none"/>
+<text x="64" y="349" fill="#15283c" font-size="19" font-weight="700" text-anchor="start">Paired evaluation on the same images and edits</text>
+<text x="64" y="376" fill="#4c6176" font-size="18" font-weight="400" text-anchor="start">Overall corner error  ·  Severe-subset error  ·  Share of unedited corners worsened by ≥5 px</text>
+</g>
+</svg>

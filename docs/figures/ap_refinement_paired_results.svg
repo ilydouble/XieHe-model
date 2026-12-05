@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="448" viewBox="0 0 1200 448" role="img">
+<title>Overall accuracy and severe-error recovery</title>
+<g font-family="Arial, sans-serif">
+<rect x="0" y="0" width="1200" height="448" fill="#ffffff" rx="0" stroke="none"/>
+<text x="44" y="59" fill="#15283c" font-size="34" font-weight="700" text-anchor="start">Overall accuracy and severe-error recovery</text>
+<text x="44" y="94" fill="#4c6176" font-size="20" font-weight="400" text-anchor="start">Mean error on unedited corners in original-image pixels · lower is better</text>
+<rect x="44" y="125" width="534" height="289" fill="#f8fafc" rx="13" stroke="#dbe5ed"/>
+<text x="64" y="160" fill="#15283c" font-size="23" font-weight="700" text-anchor="start">Random anchor</text>
+<text x="64" y="187" fill="#4c6176" font-size="18" font-weight="400" text-anchor="start">All other levels</text>
+<path d="M206.0 208 V365" stroke="#d7e0e8"/>
+<text x="206.0" y="389" fill="#4c6176" font-size="15" font-weight="400" text-anchor="middle">0</text>
+<path d="M279.75 208 V365" stroke="#d7e0e8"/>
+<text x="279.75" y="389" fill="#4c6176" font-size="15" font-weight="400" text-anchor="middle">4</text>
+<path d="M353.5 208 V365" stroke="#d7e0e8"/>
+<text x="353.5" y="389" fill="#4c6176" font-size="15" font-weight="400" text-anchor="middle">8</text>
+<path d="M427.25 208 V365" stroke="#d7e0e8"/>
+<text x="427.25" y="389" fill="#4c6176" font-size="15" font-weight="400" text-anchor="middle">12</text>
+<path d="M501.0 208 V365" stroke="#d7e0e8"/>
+<text x="501.0" y="389" fill="#4c6176" font-size="15" font-weight="400" text-anchor="middle">16</text>
+<text x="64" y="240" fill="#15283c" font-size="16" font-weight="700" text-anchor="start">Manual only</text>
+<rect x="206" y="219" width="263.1637713392239" height="28" fill="#76899c" rx="3" stroke="none"/>
+<text x="477.1637713392239" y="239" fill="#15283c" font-size="18" font-weight="700" text-anchor="start">14.27</text>
+<text x="64" y="290" fill="#15283c" font-size="16" font-weight="700" text-anchor="start">LightCorrect 10</text>
+<rect x="206" y="269" width="242.6375" height="28" fill="#1d4ed8" rx="3" stroke="none"/>
+<text x="456.6375" y="289" fill="#15283c" font-size="18" font-weight="700" text-anchor="start">13.16</text>
+<text x="64" y="340" fill="#15283c" font-size="16" font-weight="700" text-anchor="start">Latest refiner 11</text>
+<rect x="206" y="319" width="257.5990889106753" height="28" fill="#0b766b" rx="3" stroke="none"/>
+<text x="471.5990889106753" y="339" fill="#15283c" font-size="18" font-weight="700" text-anchor="start">13.97</text>
+<rect x="622" y="125" width="534" height="289" fill="#f8fafc" rx="13" stroke="#dbe5ed"/>
+<text x="642" y="160" fill="#15283c" font-size="23" font-weight="700" text-anchor="start">Worst anchor, selected offline</text>
+<text x="642" y="187" fill="#4c6176" font-size="18" font-weight="400" text-anchor="start">Severely mislocalized other levels</text>
+<path d="M784.0 208 V365" stroke="#d7e0e8"/>
+<text x="784.0" y="389" fill="#4c6176" font-size="15" font-weight="400" text-anchor="middle">0</text>
+<path d="M857.75 208 V365" stroke="#d7e0e8"/>
+<text x="857.75" y="389" fill="#4c6176" font-size="15" font-weight="400" text-anchor="middle">40</text>
+<path d="M931.5 208 V365" stroke="#d7e0e8"/>
+<text x="931.5" y="389" fill="#4c6176" font-size="15" font-weight="400" text-anchor="middle">80</text>
+<path d="M1005.25 208 V365" stroke="#d7e0e8"/>
+<text x="1005.25" y="389" fill="#4c6176" font-size="15" font-weight="400" text-anchor="middle">120</text>
+<path d="M1079.0 208 V365" stroke="#d7e0e8"/>
+<text x="1079.0" y="389" fill="#4c6176" font-size="15" font-weight="400" text-anchor="middle">160</text>
+<text x="642" y="240" fill="#15283c" font-size="16" font-weight="700" text-anchor="start">Manual only</text>
+<rect x="784" y="219" width="264.73111853044327" height="28" fill="#76899c" rx="3" stroke="none"/>
+<text x="1056.7311185304434" y="239" fill="#15283c" font-size="18" font-weight="700" text-anchor="start">143.58</text>
+<text x="642" y="290" fill="#15283c" font-size="16" font-weight="700" text-anchor="start">LightCorrect 10</text>
+<rect x="784" y="269" width="238.58125" height="28" fill="#1d4ed8" rx="3" stroke="none"/>
+<text x="1030.58125" y="289" fill="#15283c" font-size="18" font-weight="700" text-anchor="start">129.40</text>
+<text x="642" y="340" fill="#15283c" font-size="16" font-weight="700" text-anchor="start">Latest refiner 11</text>
+<rect x="784" y="319" width="211.29214849700665" height="28" fill="#0b766b" rx="3" stroke="none"/>
+<text x="1003.2921484970067" y="339" fill="#15283c" font-size="18" font-weight="700" text-anchor="start">114.60</text>
+</g>
+</svg>
