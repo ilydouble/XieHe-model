@@ -70,21 +70,24 @@ def main():
                 before = np.linalg.norm(raw[level].xy[visible] - label, axis=1)
                 after = np.linalg.norm(result[level].xy[visible] - label, axis=1)
                 translated = np.clip(raw[level].xy[visible] + shift, 0, bound)
-                group = ["all", "adjacent" if level in neighbors else "distant"]
+                groups = ["all", "adjacent" if level in neighbors else "distant"]
                 if before.max() >= .02 * diagonal:
-                    group.append("severe")
-                zero_error = 0.
-                condition_shift = 0.
+                    groups.append("severe")
+                zero_error = np.zeros_like(before)
+                condition_shift = np.zeros_like(before)
                 if zero is not None:
                     without_edit = zero[level].xy[visible]
-                    zero_error = np.linalg.norm(without_edit - label, axis=1).sum()
-                    condition_shift = np.linalg.norm(without_edit - result[level].xy[visible], axis=1).sum()
-                metrics = np.array([len(before), before.sum(), after.sum(),
-                                    np.linalg.norm(translated - label, axis=1).sum(),
-                                    (after - before >= 5).sum(), (after <= .01 * diagonal).sum(),
-                                    zero_error, condition_shift])
-                for name in group:
+                    zero_error = np.linalg.norm(without_edit - label, axis=1)
+                    condition_shift = np.linalg.norm(without_edit - result[level].xy[visible], axis=1)
+                per_corner = np.stack((np.ones_like(before), before, after, np.linalg.norm(translated - label, axis=1),
+                                       after - before >= 5, after <= .01 * diagonal,
+                                       zero_error, condition_shift))
+                metrics = per_corner.sum(axis=1, dtype=np.float64)
+                for name in groups:
                     totals[name] += metrics
+                accurate = before <= .01 * diagonal
+                if accurate.any():
+                    totals["initially_accurate"] += per_corner[:, accurate].sum(axis=1, dtype=np.float64)
             trials += 1
     if not trials:
         raise ValueError("No eligible whole-vertebra edit trials")

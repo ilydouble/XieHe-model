@@ -133,3 +133,50 @@ done
 - [训练日志 `metrics.jsonl`](runs/ap_refine_phase1/metrics.jsonl)
 - [本轮测试对照和消融 `test_comparison.json`](runs/ap_refine_phase1/test_comparison.json)
 - [上一轮 10 和 11 的测试对照](../10-lightcorrect/runs/cross_vertebra_joint_review_20261205.json)
+
+### 接收节门控实验
+
+两组都从第一步第 66 轮的 `ap_refine_phase1/best.pt` 起步，只训练 `anchor_transfer`。YOLO 预测和 P3/P4/P5 缓存可以直接复用。新输入列的初始权重为零，两组开始训练前的输出与原权重一致。
+
+门控增加五项接收节自身的证据。几何项包括上下间距的对数比、中心到上下邻节连线的距离（按局部间距归一化）和双邻节可用标记。置信度项包括首次预测的四角置信度均值和最小值。所有证据使用首次预测，缺邻节时几何值置零。有 T13 时按解剖顺序计算相邻关系。
+
+两组共用 15 轮、`1e-4` 到 `1e-5` 的余弦学习率和第一步的 7:3 抽样。只有 `receiver_zero` 增加零目标监督。对参与位移监督且四个角点的初始误差都不超过图像对角线 0.3% 的接收节，把门控监督目标设为零。
+
+```bash
+cache=11-spine_refine/runs/yolo_pyramid
+runs=11-spine_refine/runs
+
+for variant in receiver_features receiver_zero; do
+  extra=()
+  if [ "$variant" = receiver_zero ]; then
+    extra=(--accurate-zero-threshold 0.003)
+  fi
+  python -u 11-spine_refine/train.py \
+    --predictions "$cache/predictions" --features "$cache/features" \
+    --init-weights "$runs/ap_refine_phase1/best.pt" \
+    --output "$runs/ap_refine_$variant" \
+    --anchor-constraints --anchor-receiver-features --train-anchor-only \
+    --anchor-selection mixed --anchor-gate-threshold 0.2 --neighbor-weight 0 \
+    --lr 1e-4 --cosine-lr --epochs 15 --batch 8 --workers 4 --seed 0 \
+    --device cuda:0 "${extra[@]}" || break
+done
+```
+
+在验证集对比同一权重的软门控与 0.2 截断。下方命令也会重新评估第 66 轮对照，三组使用相同锚点。
+
+```bash
+for variant in phase1 receiver_features receiver_zero; do
+  for cutoff in 0 0.2; do
+    for policy in worst_center random; do
+      python -u 11-spine_refine/evaluate.py \
+        --predictions "$cache/predictions" --features "$cache/features" \
+        --weights "$runs/ap_refine_$variant/best.pt" \
+        --output "$runs/ap_refine_$variant/val_${policy}_gate_${cutoff}.json" \
+        --split val --anchor-policy "$policy" --anchor-draws 5 \
+        --anchor-gate-threshold "$cutoff" --condition-ablation --seed 0 --device cuda:0
+    done
+  done
+done
+```
+
+先看 `worst_center` 的 `all.condition_gain_px` 是否转为正值，再核对 `severe.model_px` 和 `initially_accurate.worsened_ge_5px_pct`。`initially_accurate` 沿用初始误差不超过图像对角线 1% 的角点口径。确定方案及阈值后，再在测试集对照。

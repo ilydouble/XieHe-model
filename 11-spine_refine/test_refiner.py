@@ -101,6 +101,39 @@ def test_anchor_transfer_targets_never_copy_an_opposite_shift():
     torch.testing.assert_close(actual, expected)
 
 
+def test_receiver_features_follow_anatomical_order_and_handle_missing_t13():
+    from refiner import receiver_evidence
+
+    centers = torch.zeros(2, 20, 2)
+    centers[:, [11, 12, 19, 13, 14]] = torch.tensor([[0., .2], [0., .4], [.1, .5], [0., .6], [0., .8]])
+    present = torch.zeros(2, 20, dtype=torch.bool)
+    present[:, [11, 12, 13, 14]] = True
+    present[0, 19] = True
+    confidence = torch.zeros(2, 20, 4)
+    confidence[:, 12] = torch.tensor([.9, .8, .7, .4])
+    evidence = receiver_evidence(centers, confidence, present)
+    torch.testing.assert_close(evidence[1, 12], torch.tensor([0., 0., 1., .7, .4]), atol=1e-6, rtol=0)
+    assert evidence[0, 12, 0] > 0 and evidence[0, 19, 1] > 0
+    assert evidence[0, 11, 2] == 0
+
+
+def test_zero_target_is_supervised_only_for_complete_accurate_receivers():
+    from refiner import Refined, anchor_transfer_loss
+
+    logits = torch.ones(1, 3)
+    initial = torch.zeros(1, 3, 4, 2)
+    truth = initial.clone()
+    truth[0, :, :, 0] = .002
+    truth[0, 1, 0, 0] = .006
+    shift = torch.tensor([[.004, 0.]])
+    result = Refined(initial, logits, logits, logits, shift)
+    batch = {"truth": truth, "initial": initial, "diagonal_in_canvas": torch.ones(1)}
+    actual = anchor_transfer_loss(result, batch, torch.tensor([[True, True, False]]),
+                                  torch.ones_like(logits), accurate_zero_threshold=.003)
+    expected = torch.nn.functional.binary_cross_entropy_with_logits(logits[0, :2], torch.tensor([0., .75]))
+    torch.testing.assert_close(actual, expected)
+
+
 def test_neighbor_vectors_use_manual_anchor_and_insert_t13_between_t12_and_l1():
     from refiner import neighbor_vector_residual
 

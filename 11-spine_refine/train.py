@@ -11,10 +11,11 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from refine_data import REPO, RefinementDataset
-from refiner import SpineRefiner, anchor_transfer_loss, neighbor_vector_residual
+from refiner import RECEIVER_FEATURES, SpineRefiner, anchor_transfer_loss, neighbor_vector_residual
+from refiner import read_refiner_checkpoint
 
 
-def loss_for_batch(result, batch, grid, hard_weight, neighbor_weight=0.):
+def loss_for_batch(result, batch, grid, hard_weight, neighbor_weight=0., accurate_zero_threshold=0.):
     visible = batch["visible"]
     truth = batch["truth"]
     initial_error = (batch["initial"] - truth).norm(dim=-1).masked_fill(~visible, 0)
@@ -41,7 +42,7 @@ def loss_for_batch(result, batch, grid, hard_weight, neighbor_weight=0.):
         auxiliary = regression.new_zeros(())
     total = regression + .05 * movement + .05 * auxiliary
     if result.anchor_gate is not None:
-        total = total + .15 * anchor_transfer_loss(result, batch, complete, weight)
+        total = total + .15 * anchor_transfer_loss(result, batch, complete, weight, accurate_zero_threshold)
         # Penalize new error on initially accurate corners, while allowing small harmless changes.
         accurate = visible & (initial_error <= .003 * diagonal[..., None])
         if accurate.any():
@@ -57,8 +58,11 @@ def loss_for_batch(result, batch, grid, hard_weight, neighbor_weight=0.):
     return total
 
 
-def run_epoch(model, loader, device, optimizer, hard_weight, name, neighbor_weight):
+def run_epoch(model, loader, device, optimizer, hard_weight, name, neighbor_weight, *,
+              accurate_zero_threshold=0., train_anchor_only=False):
     model.train(optimizer is not None)
+    if train_anchor_only:
+        model.decoder.eval()
     verify_condition = optimizer is None and model.anchor_transfer is not None
     sums = torch.zeros(4)
     points = 0
@@ -71,7 +75,8 @@ def run_epoch(model, loader, device, optimizer, hard_weight, name, neighbor_weig
             result = model(pyramid, *(batch[k] for k in ("initial", "geometry", "present", "padding")))
             if optimizer is not None:
                 optimizer.zero_grad(set_to_none=True)
-                loss_for_batch(result, batch, model.grid, hard_weight, neighbor_weight).backward()
+                loss_for_batch(result, batch, model.grid, hard_weight, neighbor_weight,
+                               accurate_zero_threshold).backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.)
                 optimizer.step()
             with torch.no_grad():
@@ -104,12 +109,27 @@ def run_epoch(model, loader, device, optimizer, hard_weight, name, neighbor_weig
     return [*(sums / points).tolist(), *pair_metrics, pair_count]
 
 
+def initialize_from_checkpoint(model, config, checkpoint, detector):
+    old_config = checkpoint["config"]
+    for key in ("channels", "width", "layers", "grid_size", "anchor_constraints"):
+        if config[key] != old_config[key]:
+            raise ValueError(f"Initial checkpoint does not match the current {key}")
+    if checkpoint.get("detector_sha256") != detector:
+        raise ValueError("Initial checkpoint uses a different YOLO detector than the feature cache")
+    state = checkpoint["state_dict"].copy()
+    if model.anchor_receiver_features and not old_config.get("anchor_receiver_features", False):
+        key = "anchor_transfer.0.weight"
+        state[key] = F.pad(state[key], (0, RECEIVER_FEATURES))
+    model.load_state_dict(state)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=REPO / "datasets/pose_corner_data")
     parser.add_argument("--predictions", type=Path, required=True)
     parser.add_argument("--features", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--init-weights", type=Path, help="Initialize from a prior refiner checkpoint")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--batch", type=int, default=8)
@@ -123,6 +143,12 @@ def main():
                         help="Use supervised, bounded anchor displacement transfer and protect initially accurate corners")
     parser.add_argument("--anchor-gate-threshold", type=float, default=0.,
                         help="Suppress smaller anchor transfer gates during validation and inference")
+    parser.add_argument("--anchor-receiver-features", action="store_true",
+                        help="Add receiver neighbor geometry and corner confidences to the anchor gate")
+    parser.add_argument("--accurate-zero-threshold", type=float, default=0.,
+                        help="Supervise zero anchor transfer if all four corners are within this fraction of the diagonal")
+    parser.add_argument("--train-anchor-only", action="store_true",
+                        help="Fine-tune only the anchor gate from --init-weights")
     parser.add_argument("--neighbor-weight", type=float, default=0.,
                         help="Weight of the supervised anatomical neighbor-center vector loss")
     parser.add_argument("--width", type=int, default=128)
@@ -141,6 +167,12 @@ def main():
         parser.error("--cosine-lr needs an initial learning rate of at least 1e-5")
     if not 0 <= args.anchor_gate_threshold <= 1 or (args.anchor_gate_threshold and not args.anchor_constraints):
         parser.error("--anchor-gate-threshold must be in [0, 1] and requires --anchor-constraints when nonzero")
+    if not 0 <= args.accurate_zero_threshold <= 1:
+        parser.error("--accurate-zero-threshold must be in [0, 1]")
+    if (args.anchor_receiver_features or args.accurate_zero_threshold or args.train_anchor_only) and not args.anchor_constraints:
+        parser.error("Receiver features, zero targets and gate-only training require --anchor-constraints")
+    if args.train_anchor_only and args.init_weights is None:
+        parser.error("--train-anchor-only requires --init-weights")
     if any((args.output / filename).exists() for filename in ("metrics.jsonl", "best.pt", "last.pt")):
         parser.error("Choose a fresh output directory for this run")
     torch.manual_seed(args.seed)
@@ -151,9 +183,20 @@ def main():
         parser.error("Train and validation must use the same feature format and YOLO checkpoint")
     device = torch.device(args.device)
     config = {"channels": train.channels, "width": args.width, "layers": args.layers, "grid_size": args.grid_size,
-              "anchor_constraints": args.anchor_constraints, "anchor_gate_threshold": args.anchor_gate_threshold}
-    model = SpineRefiner(**config).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+              "anchor_constraints": args.anchor_constraints, "anchor_gate_threshold": args.anchor_gate_threshold,
+              "anchor_receiver_features": args.anchor_receiver_features}
+    model = SpineRefiner(**config)
+    if args.init_weights is not None:
+        try:
+            initialize_from_checkpoint(model, config, read_refiner_checkpoint(args.init_weights), train.detector)
+        except (ValueError, RuntimeError) as error:
+            parser.error(str(error))
+    if args.train_anchor_only:
+        model.requires_grad_(False)
+        model.anchor_transfer.requires_grad_(True)
+    model.to(device)
+    trainable = [p for p in model.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(trainable, lr=args.lr)
     scheduler = None
     if args.cosine_lr:
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs - 1), eta_min=1e-5)
@@ -163,14 +206,20 @@ def main():
     val_loader = DataLoader(val, **options)
     print(json.dumps({"train_images": len(train), "val_images": len(val), "feature_channels": train.channels,
                       "model_parameters": sum(p.numel() for p in model.parameters()),
+                      "trainable_parameters": sum(p.numel() for p in trainable),
                       "anchor_selection": args.anchor_selection, "anchor_gate_threshold": args.anchor_gate_threshold,
+                      "anchor_receiver_features": args.anchor_receiver_features,
+                      "accurate_zero_threshold": args.accurate_zero_threshold, "train_anchor_only": args.train_anchor_only,
+                      "init_weights": str(args.init_weights) if args.init_weights else None,
                       "cosine_lr": args.cosine_lr}), flush=True)
     args.output.mkdir(parents=True, exist_ok=True)
     best = float("inf")
     with (args.output / "metrics.jsonl").open("w", encoding="utf-8") as log:
         for epoch in range(1, args.epochs + 1):
             train_error, *_ = run_epoch(model, train_loader, device, optimizer, args.hard_weight,
-                                        f"train {epoch}", args.neighbor_weight)
+                                        f"train {epoch}", args.neighbor_weight,
+                                        accurate_zero_threshold=args.accurate_zero_threshold,
+                                        train_anchor_only=args.train_anchor_only)
             val_error, baseline, zero, condition_shift, neighbor_error, neighbor_baseline, pairs = run_epoch(
                 model, val_loader, device, None, 1., f"val {epoch}", args.neighbor_weight
             )
@@ -190,6 +239,8 @@ def main():
                           "config": config, "metrics": stats, "hard_weight": args.hard_weight, "seed": args.seed,
                           "neighbor_weight": args.neighbor_weight,
                           "anchor_selection": args.anchor_selection, "initial_lr": args.lr, "cosine_lr": args.cosine_lr,
+                          "accurate_zero_threshold": args.accurate_zero_threshold, "train_anchor_only": args.train_anchor_only,
+                          "init_weights": str(args.init_weights) if args.init_weights else None,
                           "detector_sha256": train.detector}
             temporary = args.output / "checkpoint.tmp"
             torch.save(checkpoint, temporary)
